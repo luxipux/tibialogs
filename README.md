@@ -1,0 +1,60 @@
+# tibialogs
+
+Damage and healing meter for Tibia Server Logs. On the page it is called **Who Hit What?**
+
+**[Open the tool](https://tibia-changes-monsters-interactive-d4hg9n2pw2.openbot.site/who-hit-what.html)**. It starts with a demo fight, so you can look around without a log.
+
+![Damage, healing and a timeline of a Banner's Nemesis fight](docs/preview.png)
+
+## What it does
+
+- Splits the log into fights and opens the latest one that matters.
+- Ranks damage done, healing done, damage taken and more, for everyone, the boss only, or the rest.
+- Draws a timeline. Drag across it to count only that part.
+- Shows a player's worst moment: the ten seconds before their lowest point.
+- **Lifesteal healing** tab: which hits healed the boss, and what share of each hit came back.
+- "Hide names" replaces player names, for screenshots and shared files.
+- "Save a file to share" makes one HTML file with the fight inside.
+
+## Privacy
+
+There is no server. The log is read in the browser, is never uploaded and is never stored. Only names, roles and switches are remembered, in the browser's local storage. "Save a file to share" does put the log in the file, so turn on "Hide names" first if the names should stay private.
+
+## How it reads the log
+
+- Damage and healing lines become events with a target, a source, an amount and tags.
+- A heal tagged `(lifesteal)` belongs to the damage line right above it, if both are about the same creature in the same second.
+- Lifesteal differs between bosses, often 50 to 100%, so the tool measures the share and does not assume one.
+- Missing hitpoints are an estimate: the tool assumes full health when the log starts.
+- Lines with hitpoints that it cannot read are counted at the bottom of the page.
+
+## Development
+
+Needs Node.js 22 or newer.
+
+```sh
+npm ci
+npm run dev     # local server
+npm test
+npm run build   # one file: dist/index.html
+```
+
+| Path | What is in it |
+| --- | --- |
+| `src/parser.ts` | text to events |
+| `src/model.ts` | fights, rankings, lifesteal, worst moment |
+| `src/main.ts`, `src/timeline.ts` | the page and the chart |
+| `src/anon.ts` | the log without player names |
+| `demo/`, `tests/fixtures/` | logs with made-up player names |
+
+Never commit a raw log, because it has other players' names in it. Keep raw logs in `raw/` (ignored by git) and make a clean copy with `scripts/make-fixture.mjs`.
+
+To publish a new version, build it and replace `who-hit-what.html` on the tibia-changes site with `dist/index.html`. A push here does not update the site.
+
+## Credits and licence
+
+The idea of a compact meter with ranked bars comes from [Details! Damage Meter](https://github.com/Tercioo/Details-Damage-Meter), a World of Warcraft addon. That addon is "All rights reserved"; this project contains no code, graphics or other files from it.
+
+Tibia is a trademark of CipSoft GmbH. This is a fan tool, not affiliated with CipSoft or with the authors of Details!.
+
+This repository has no licence yet, so all rights to the code stay with its author.

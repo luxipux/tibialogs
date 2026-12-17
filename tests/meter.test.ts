@@ -1,0 +1,161 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { anonymiseLog } from '../src/anon';
+import { aliases, classify, findFights, latestFight, missingHp, playersByActivity, potionsUsed, seconds, select, stealRate, steals, tally, twoSided, worstMoment, type Metric, type Selection, type Target } from '../src/model';
+import { parseLog, YOU } from '../src/parser';
+
+const read = (f: string) => readFileSync(new URL(f === 'a' ? '../demo/banners-nemesis.log' : `./fixtures/${f}.log`, import.meta.url), 'utf8');
+function open(text: string) {
+  const log = parseLog(text), side = classify(log), fights = findFights(log, side);
+  const get = (metric: Metric, target: Target = 'all', sel: Selection = { fight: 0, range: null }, excluded: string[] = []) =>
+    tally(select(log, fights, sel), metric, { side, fights, target, excluded: new Set(excluded) });
+  const by = (...a: Parameters<typeof get>) => Object.fromEntries(get(...a).rows.map(r => [r.id, r.n]));
+  return { log, side, fights, get, by };
+}
+const PAL = 'steve', KNIGHT = 'durin', DRUID = 'stephan';
+
+describe('log A, Banner\'s Nemesis (the demo)', () => {
+  const a = open(read('a'));
+  it('reads every hitpoint line and finds one fight', () => {
+    expect(a.log.events.length).toBe(7037);
+    expect(a.log.odd).toEqual([]);
+    expect(a.fights.map(f => [f.boss, f.secs])).toEqual([["banner's nemesis", 452]]);
+  });
+  it('counts damage done', () => {
+    expect(a.get('dmg').total).toBe(1735992);
+    expect(a.by('dmg')).toEqual({ [PAL]: 516200, [KNIGHT]: 420507, [YOU]: 409731, [DRUID]: 389554 });
+    expect(Math.round(a.get('dmg').total / seconds(a.fights, { fight: 0, range: null }))).toBe(3841);
+  });
+  it('splits the boss from the rest', () => {
+    expect(a.get('dmg', 'boss').total).toBe(866016);
+    expect(a.by('dmg', 'boss')).toEqual({ [PAL]: 316425, [KNIGHT]: 156450, [YOU]: 202358, [DRUID]: 190783 });
+    expect(a.get('dmg', 'rest').total).toBe(1735992 - 866016);
+  });
+  it('flags only the creature that players hit and heal', () => {
+    expect([...twoSided(a.log, a.side)]).toEqual(['captain banner']);
+    expect(a.get('dmg', { id: 'captain banner' }).total).toBe(110221);
+    expect(a.get('dmg', 'all', undefined, ['captain banner']).total).toBe(1735992 - 110221);
+    expect(a.get('heal', 'all', undefined, ['captain banner']).total).toBe(1708535 - 71531);
+  });
+  it('counts damage taken', () => {
+    expect(a.by('taken')).toEqual({ [KNIGHT]: 1236590, [YOU]: 275839, [PAL]: 80683, [DRUID]: 51511 });
+  });
+  it('gives life leech back to its owner', () => {
+    const heal = a.get('heal'), leech = a.log.events.filter(e => e.leech);
+    expect(heal.total).toBe(1708535);
+    expect([leech.length, leech.reduce((s, e) => s + e.n, 0)]).toEqual([1093, 148179]);
+    expect(heal.rows.find(r => r.id === null)).toMatchObject({ n: 279, hits: 1 });
+    expect(a.by('heal')[YOU]).toBe(738869);
+  });
+  it('ties every lifesteal heal to the hit above it', () => {
+    const list = steals(select(a.log, a.fights, { fight: 0, range: null }), a.side);
+    expect(list.map(e => [e.n, e.from!.n])).toEqual([[1617, 3233], [1566, 3131], [1639, 3277], [1672, 3343], [1624, 3248], [1625, 3249], [1509, 3018], [1603, 3206]]);
+    expect(a.by('steal')).toEqual({ [KNIGHT]: 12855 });
+    expect(stealRate(list)).toMatchObject({ steady: true });
+    expect(stealRate(list)!.avg).toBeCloseTo(0.5, 3);
+  });
+  it('finds the worst moment', () => {
+    const w = worstMoment(a.log, KNIGHT, select(a.log, a.fights, { fight: 0, range: null }))!;
+    expect([w.v, w.t]).toEqual([-12761, 21 * 3600 + 20 * 60 + 49]);
+    expect(w.rows.at(-1)!.v).toBe(-12761);
+    expect(w.rows.every(r => r.e.t > w.t - 10)).toBe(true);
+  });
+  it('counts potions by the counter', () => {
+    expect(Object.fromEntries(potionsUsed(a.log))).toEqual({ 'superior mana potions': 120, 'ultimate spirit potions': 102, 'transcendence potions': 8 });
+  });
+  it('adds up in every metric and in split ranges', () => {
+    const { start, end } = a.fights[0], mid = Math.floor((start + end) / 2);
+    for (const m of ['dmg', 'heal', 'taken', 'healrec', 'cdmg', 'ctaken', 'steal'] as Metric[]) {
+      const whole = a.get(m);
+      expect(whole.rows.reduce((s, r) => s + r.n, 0)).toBe(whole.total);
+      for (const r of whole.rows) expect([...r.parts.values()].reduce((s, p) => s + p.n, 0)).toBe(r.n);
+      const halves = [[0, mid], [mid + 1, end + 1000]].map(range => a.get(m, 'all', { fight: 0, range: range as [number, number] }).total);
+      expect(halves[0] + halves[1]).toBe(whole.total);
+    }
+  });
+});
+
+describe('log B, Fatal Bug', () => {
+  const b = open(read('b'));
+  it('balances the boss to exactly 250 000 after its phase starts', () => {
+    const boss = b.log.events.filter(e => e.to === 'fatal bug'), phase = boss.findIndex(e => e.k === 'h' && e.n > 200000);
+    const sum = (k: string, list = boss) => list.filter(e => e.k === k).reduce((s, e) => s + e.n, 0);
+    expect([sum('d'), sum('h')]).toEqual([258179, 257929]);
+    expect(sum('d', boss.slice(phase + 1)) - sum('h', boss.slice(phase + 1))).toBe(250000);
+  });
+  it('keeps mana loss out of the hitpoint balance', () => {
+    const mana = b.log.events.filter(e => e.mana);
+    expect(mana.map(e => [e.to, e.n])).toEqual([['tester mag drugi', 883]]);
+    const i = b.log.events.indexOf(mana[0]);
+    expect(missingHp(b.log, 'tester mag drugi').some(p => p.i === i)).toBe(false);
+  });
+  it('ends when the hits end', () => expect(b.fights.map(f => [f.boss, f.secs])).toEqual([['fatal bug', 276]]));
+});
+
+describe('odd cases', () => {
+  const hit = (t: string, who = 'A rat') => `${t} ${who} loses 10 hitpoints due to your attack.`;
+  it('gives the same result across midnight', () => {
+    const shift = (text: string) => text.replace(/^(\d\d):(\d\d)/gm, (_, h, m) => {
+      const x = (+h * 60 + +m + 161) % 1440; // 21:19 becomes 00:00
+      return `${String(Math.floor(x / 60)).padStart(2, '0')}:${String(x % 60).padStart(2, '0')}`;
+    });
+    const a = open(read('a')), z = open(shift(read('a')));
+    expect(z.fights.map(f => f.secs)).toEqual([452]);
+    expect(z.by('dmg')).toEqual(a.by('dmg'));
+  });
+  it('splits fights after 10 idle seconds and lets the user change that', () => {
+    const log = parseLog([hit('10:00:00'), hit('10:00:09'), hit('10:00:19')].join('\n')), side = classify(log);
+    expect(findFights(log, side).length).toBe(2);
+    expect(findFights(log, side, 20).length).toBe(1);
+  });
+  it('keeps a fight together when the log shows only minutes', () => {
+    const log = parseLog([hit('10:00'), hit('10:01'), hit('10:02'), hit('10:07')].join('\n'));
+    expect(findFights(log, classify(log)).map(f => f.damage)).toEqual([30, 10]);
+  });
+  it('starts a new fight at the boss line and pulls in hits from 5 s before', () => {
+    const log = parseLog([hit('10:00:00'), hit('10:00:02'), hit('10:00:07', 'Big Boss'), '10:00:08 Your fight against Big Boss begins now (chosen difficulty: 1).', hit('10:00:09', 'Big Boss')].join('\n'));
+    const fights = findFights(log, classify(log));
+    expect(fights.map(f => [f.boss, f.damage])).toEqual([['rat', 20], ['big boss', 20]]);
+  });
+  it('does not open a fight for damage without a source', () => {
+    const log = parseLog('10:00:00 You lose 5 hitpoints.');
+    expect(findFights(log, classify(log))).toEqual([]);
+  });
+  it('opens the latest fight that matters', () => {
+    const f = (damage: number) => ({ boss: 'x', from: 0, to: 0, start: 0, end: 0, secs: 1, damage });
+    expect(latestFight([f(1000), f(900), f(5)])).toBe(1);
+  });
+  it('reads lifesteal with the dot after the tag and takes only the line right above, by the same creature', () => {
+    const log = parseLog([
+      "10:00:01 Ann loses 1057 hitpoints due to an attack by Big Boss. ", '10:00:01 Big Boss healed itself for 1057 hitpoints (lifesteal).',
+      '10:00:01 You lose 588 hitpoints due to an attack by Big Boss. ', '10:00:01 Big Boss healed itself for 294 hitpoints (lifesteal).',
+      '10:00:02 You lose 40 hitpoints due to an attack by a rat. ', '10:00:02 Big Boss healed itself for 20 hitpoints (lifesteal).',
+      '10:00:03 Big Boss healed itself for 500 hitpoints.',
+    ].join('\n')), side = classify(log), list = steals(log.events.map((e, i) => ({ e, i })), side);
+    expect(log.odd).toEqual([]);
+    expect(list.map(e => [e.n, e.from?.to, e.from?.n])).toEqual([[1057, 'ann', 1057], [294, YOU, 588], [20, undefined, undefined]]);
+    expect(stealRate(list)).toMatchObject({ min: 0.5, max: 1, steady: false });
+  });
+  it('reports hitpoint lines it cannot read', () => {
+    expect(parseLog('10:00:00 Something strange about 5 hitpoints here.').odd.length).toBe(1);
+  });
+});
+
+describe('hidden names', () => {
+  for (const f of ['a', 'b']) {
+    it(`log ${f}: no name is left and no number changes`, () => {
+      const text = read(f), real = open(text), alias = aliases(playersByActivity(real.log, real.side));
+      const out = anonymiseLog(text + '21:40:00 Stephan invites you to his party.\n', alias);
+      for (const p of alias.keys()) expect(out.toLowerCase()).not.toContain(p);
+      const hidden = open(out);
+      for (const m of ['dmg', 'heal', 'taken', 'healrec', 'cdmg', 'ctaken', 'steal'] as Metric[]) {
+        const want = Object.fromEntries(Object.entries(real.by(m)).map(([k, v]) => [alias.get(k)?.toLowerCase() ?? k, v]));
+        expect(hidden.by(m)).toEqual(want);
+      }
+    });
+  }
+  it('keeps a creature whose name contains a player name', () => {
+    const text = '10:00:00 Captain Banner loses 5 hitpoints due to an attack by Banner.';
+    expect(anonymiseLog(text, new Map([['banner', 'Player 1']]))).toContain('Captain Banner loses 5 hitpoints due to an attack by Player 1.');
+  });
+});
