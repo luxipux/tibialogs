@@ -1,5 +1,6 @@
 {
   "name": "tibialogs",
+  "license": "MIT",
   "type": "module",
   "private": true,
   "scripts": {

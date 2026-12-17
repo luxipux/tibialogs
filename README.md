@@ -57,4 +57,4 @@ The idea of a compact meter with ranked bars comes from [Details! Damage Meter](
 
 Tibia is a trademark of CipSoft GmbH. This is a fan tool, not affiliated with CipSoft or with the authors of Details!.
 
-This repository has no licence yet, so all rights to the code stay with its author.
+The code is under the [MIT licence](LICENSE): use it, change it and share it, also commercially, as long as you keep the copyright and licence notice. A link back to this repository is welcome.
