@@ -1,4 +1,4 @@
-import { clock, fmt, h, s, short } from './dom';
+import { clock, fmt, h, pct, s, short } from './dom';
 
 export interface TimelineData {
   lo: number; hi: number; // seconds shown
@@ -6,21 +6,22 @@ export interface TimelineData {
   unit: string;
   hp: { t: number; v: number }[]; // missing hitpoints of one player, whole log
   hpName: string;
+  boss?: { name: string; max: number; start: number; pts: { t: number; v: number }[] }; // hitpoints it has left, whole fight
   fine: boolean; // false when the log has no seconds
 }
 
 const STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600, 7200, 14400, 43200, 86400];
-const L = 58, R = 10, TOP = 8, H1 = 120, GAP = 18, H2 = 56, AXIS = 20;
+const L = 58, R = 10, TOP = 8, H1 = 120, GAP = 18, H2 = 56, H3 = 56, AXIS = 20;
 
 function niceTop(max: number) {
   const p = 10 ** Math.floor(Math.log10(Math.max(max, 1)));
   return [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].find(m => m * p >= max)! * p;
 }
 
-/** Stacked bars per second on top, missing hitpoints below, one shared time axis. Dragging picks a range. */
+/** Stacked bars per second on top, missing hitpoints below, the boss's hitpoints at the bottom, one shared time axis. Dragging picks a range. */
 export function drawTimeline(box: HTMLElement, d: TimelineData, onRange: (a: number, z: number) => void) {
   box.replaceChildren();
-  const W = box.clientWidth, pw = W - L - R, H = TOP + H1 + GAP + H2 + AXIS;
+  const W = box.clientWidth, pw = W - L - R, HB = d.boss ? GAP + H3 : 0, H = TOP + H1 + GAP + H2 + HB + AXIS;
   if (pw < 40) return;
   const len = d.hi - d.lo + 1, room = Math.max(20, Math.min(160, Math.floor(pw / 6)));
   const b = STEPS.find(x => (d.fine || x >= 60) && len / x <= room) ?? Math.ceil(len / room);
@@ -42,11 +43,23 @@ export function drawTimeline(box: HTMLElement, d: TimelineData, onRange: (a: num
     for (const end = d.lo + (i + 1) * b; j < d.hp.length && d.hp[j].t < end; j++) { carry = d.hp[j].v; low[i] = Math.min(low[i], carry); }
   }
 
+  // What the boss has left at the end of each column.
+  const rest = new Float64Array(n);
+  if (d.boss) {
+    let carry = d.boss.start, k = 0;
+    const pts = d.boss.pts;
+    while (k < pts.length && pts[k].t < d.lo) carry = pts[k++].v;
+    for (let i = 0; i < n; i++) {
+      for (const end = d.lo + (i + 1) * b; k < pts.length && pts[k].t < end; k++) carry = pts[k].v;
+      rest[i] = carry;
+    }
+  }
+
   const top = niceTop(Math.max(...total)), deep = niceTop(-Math.min(...low));
   const y = (v: number) => TOP + H1 - (v / top) * H1, y2 = TOP + H1 + GAP, yHp = (v: number) => y2 + (-v / deep) * H2;
   const svg = s('svg', {
     width: W, height: H, tabindex: 0, role: 'group', 'data-f': 'chart',
-    'aria-label': `Chart of ${d.unit} and missing HP. The left and right arrow keys move the readout. You can also type a range in the From and To fields.`,
+    'aria-label': `Chart of ${d.unit} and missing HP${d.boss ? ' and of the boss hitpoints' : ''}. The left and right arrow keys move the readout. You can also type a range in the From and To fields.`,
   }, box) as SVGSVGElement;
   const label = (tx: number, ty: number, text: string, anchor = 'end') => { s('text', { x: tx, y: ty, 'text-anchor': anchor }, svg).textContent = text; };
   for (const v of [0, top / 2, top]) {
@@ -56,6 +69,13 @@ export function drawTimeline(box: HTMLElement, d: TimelineData, onRange: (a: num
   s('line', { x1: L, x2: W - R, y1: y2, y2, class: 'base' }, svg);
   label(L - 7, y2 + 5, 'full');
   label(L - 7, y2 + H2 + 2, '−' + short(deep));
+  const y3 = y2 + H2 + GAP, yBoss = (v: number) => y3 + H3 - Math.max(0, Math.min(1, v / (d.boss?.max || 1))) * H3;
+  if (d.boss) {
+    s('line', { x1: L, x2: W - R, y1: y3, y2: y3, class: 'grid' }, svg);
+    s('line', { x1: L, x2: W - R, y1: y3 + H3, y2: y3 + H3, class: 'base' }, svg);
+    label(L - 7, y3 + 4, short(d.boss.max));
+    label(L - 7, y3 + H3 + 4, '0');
+  }
 
   const step = STEPS.find(z => z >= b && (z / b) * band >= 72) ?? 86400;
   for (let t = Math.ceil(d.lo / step) * step; t <= d.hi; t += step) {
@@ -76,9 +96,14 @@ export function drawTimeline(box: HTMLElement, d: TimelineData, onRange: (a: num
   let area = `M${L},${y2}`;
   for (let i = 0; i < n; i++) area += `L${x(i).toFixed(1)},${yHp(low[i]).toFixed(1)}H${x(i + 1).toFixed(1)}`;
   s('path', { d: area + `V${y2}z`, class: 'hp' }, svg);
+  if (d.boss) {
+    let life = `M${L},${y3 + H3}`;
+    for (let i = 0; i < n; i++) life += `L${x(i).toFixed(1)},${yBoss(rest[i]).toFixed(1)}H${x(i + 1).toFixed(1)}`;
+    s('path', { d: life + `V${y3 + H3}z`, class: 'boss' }, svg);
+  }
 
-  const cur = s('rect', { class: 'cur', y: TOP, height: H1 + GAP + H2, width: Math.max(1, band), visibility: 'hidden' }, svg);
-  const sel = s('rect', { class: 'sel', y: TOP, height: H1 + GAP + H2, visibility: 'hidden' }, svg);
+  const cur = s('rect', { class: 'cur', y: TOP, height: H1 + GAP + H2 + HB, width: Math.max(1, band), visibility: 'hidden' }, svg);
+  const sel = s('rect', { class: 'sel', y: TOP, height: H1 + GAP + H2 + HB, visibility: 'hidden' }, svg);
   const tip = document.querySelector<HTMLElement>('#tip')!;
   let at = -1, from: number | null = null;
   const hide = () => { tip.hidden = true; at = -1; cur.setAttribute('visibility', 'hidden'); if (from === null) sel.setAttribute('visibility', 'hidden'); };
@@ -92,6 +117,7 @@ export function drawTimeline(box: HTMLElement, d: TimelineData, onRange: (a: num
       h('div', { class: 'tr' }, h('b', {}, `${fmt(total[i])} ${d.unit}`), h('span', {}, 'total')),
       ...rows.map(r => h('div', { class: 'tr' }, h('b', { style: `border-left:3px solid ${r.l.color}` }, fmt(r.v)), h('span', {}, r.l.name))),
       ...(low[i] < 0 && d.hpName ? [h('div', { class: 'tr hpt' }, h('b', {}, `≈ −${fmt(-low[i])} HP`), h('span', {}, d.hpName))] : []),
+      ...(d.boss ? [h('div', { class: 'tr bosst' }, h('b', {}, `≈ ${short(Math.max(0, rest[i]))} HP`), h('span', {}, `${d.boss.name} ${pct(Math.max(0, rest[i]), d.boss.max)}`))] : []),
     );
     placeTip(tip, px, py);
   };

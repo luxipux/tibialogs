@@ -2,8 +2,8 @@ import './style.css';
 import { anonymiseLog } from './anon';
 import { clock, fmt, h, pct, plural, short, span } from './dom';
 import {
-  aliases, classify, findFights, latestFight, missingHp, playersByActivity, potionsUsed, seconds, select, stealRate, steals, tally, twoSided, worstMoment,
-  type Context, type Fight, type Indexed, type Metric, type Row, type Selection, type Sides, type Tally, type Target,
+  aliases, bossHp, classify, findFights, latestFight, missingHp, playersByActivity, potionsUsed, seconds, select, stealRate, steals, tally, twoSided, worstMoment,
+  type BossHp, type Context, type Fight, type Indexed, type Metric, type Row, type Selection, type Sides, type Tally, type Target,
 } from './model';
 import { decode, isSteal, parseLog, YOU, type HpEvent, type Id, type ParsedLog } from './parser';
 import { loadSettings, ROLE_COLOR, ROLES, saveSettings, type Preload, type Role, type Settings } from './settings';
@@ -36,7 +36,7 @@ interface Data {
   thief: Id | null; // lifesteal view: only this creature
 }
 let set: Settings = loadSettings(), persist = true, demo = false, data: Data | null = null;
-let view: { ev: Indexed[]; secs: number; tallies: [Tally, Tally] };
+let view: { ev: Indexed[]; secs: number; tallies: [Tally, Tally]; boss: BossHp | null };
 const barData = new WeakMap<Element, { row: Row; metric: Metric }>();
 
 /* ---------- loading ---------- */
@@ -155,7 +155,8 @@ function render(focus?: string) {
   focus ??= (document.activeElement as HTMLElement | null)?.dataset?.f;
   const scroll = [...document.querySelectorAll('.body')].map(b => b.scrollTop), ctx = context(d);
   const ev = select(d.log, d.fights, d.sel);
-  view = { ev, secs: seconds(d.fights, d.sel), tallies: [tally(ev, d.wins[0].metric, ctx), tally(ev, d.wins[1].metric, ctx)] };
+  const fight = d.fights[d.sel.fight];
+  view = { ev, secs: seconds(d.fights, d.sel), tallies: [tally(ev, d.wins[0].metric, ctx), tally(ev, d.wins[1].metric, ctx)], boss: fight ? bossHp(d.log, fight) : null };
   tip.hidden = true;
   app.className = `tab${d.tab}`;
   app.replaceChildren(header(d), ...(demo ? [demoBar()] : []), views(d), h('main', { class: 'wins' }, ...(d.tab === STEAL_TAB ? stealWins(d) : [win(d, 0), win(d, 1)])), timeline(d), tabs(d), footer(d));
@@ -389,6 +390,7 @@ function timeline(d: Data) {
       low && h('button', { class: 'link', 'data-f': 'low', title: 'Show the worst 10 seconds', onclick: () => {
         d.wins[1] = { metric: 'taken', open: { id: d.hpWho }, worst: true }; d.tab = 1; render('1worst-open');
       } }, `lowest −${fmt(-low.v)} at ${clock(low.t)}`),
+      view.boss && h('span', { class: 'bosshp', title: 'Damage the boss took minus what it healed, over the whole fight, counting the end as its death. The real value is higher if the boss lived.' }, `${name(view.boss.id)} ≈ ${short(view.boss.max)} HP`),
       h('span', { class: 'grow' }),
       field('From', lo, t => range(t, hi)), field('To', hi, t => range(lo, t)),
       h('button', { class: 'btn', 'data-f': 'full', disabled: !d.sel.range, onclick: () => { d.sel.range = null; render('chart'); } }, d.sel.fight < 0 ? 'Whole log' : 'Whole fight')),
@@ -407,6 +409,7 @@ function paintTimeline(d: Data) {
     lo, hi, unit: METRICS[metric].unit, fine: d.log.hasSeconds,
     layers: order.map(r => ({ name: name(r.id, metric), color: color(r.id), events: hits.get(r.id)! })),
     hp: d.hpWho ? missingHp(d.log, d.hpWho) : [], hpName: d.hpWho ? name(d.hpWho) : '',
+    boss: view.boss ? { name: name(view.boss.id), max: view.boss.max, start: view.boss.start, pts: view.boss.pts } : undefined,
   }, (a, z) => { d.sel.range = [a, z]; render(''); });
 }
 
@@ -469,6 +472,7 @@ function report(d: Data) {
     out.push('', `${METRICS[w.metric].name}${w.metric === 'dmg' ? target : ''}: ${fmt(t.total)}`);
     t.rows.forEach((r, k) => out.push(`${k + 1}. ${name(r.id, w.metric)}: ${fmt(r.n)} (${d.log.hasSeconds ? fmt(r.n / view.secs) + ', ' : ''}${pct(r.n, t.total)})`));
   });
+  if (view.boss) out.push('', `Estimated boss HP: ${name(view.boss.id)} ≈ ${fmt(view.boss.max)}`);
   if (off.length) out.push('', `Left out: ${off.map(id => name(id)).join(', ')}`);
   return out.join('\n');
 }

@@ -191,6 +191,26 @@ export function missingHp(log: ParsedLog, who: Id): { i: number; t: number; v: n
   return out;
 }
 
+export interface BossHp { id: Id; max: number; start: number; pts: { i: number; t: number; v: number }[] }
+
+/**
+ * What the boss has left, over one fight: damage it took minus what it healed. The end of the fight counts as dead, so this is a
+ * lower bound when the boss lived. The most it ever had is the highest point, which also covers a heal to full at a phase change.
+ */
+export function bossHp(log: ParsedLog, f: Fight): BossHp | null {
+  const lost: { i: number; t: number; v: number }[] = [];
+  let v = 0, low = 0;
+  for (let i = f.from; i < f.to; i++) {
+    const e = log.events[i];
+    if (e.to !== f.boss || e.mana) continue;
+    v += e.k === 'd' ? e.n : -e.n;
+    low = Math.min(low, v);
+    lost.push({ i, t: e.t, v });
+  }
+  if (v <= 0) return null;
+  return { id: f.boss, max: v - low, start: v, pts: lost.map(p => ({ ...p, v: v - p.v })) };
+}
+
 export interface Worst { t: number; v: number; rows: { e: HpEvent; v: number }[]; damage: number; healing: number }
 
 /** The ten seconds up to the player's lowest point within the selected events. */

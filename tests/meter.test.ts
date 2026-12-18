@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { anonymiseLog } from '../src/anon';
-import { aliases, classify, findFights, latestFight, missingHp, playersByActivity, potionsUsed, seconds, select, stealRate, steals, tally, twoSided, worstMoment, type Metric, type Selection, type Target } from '../src/model';
+import { aliases, bossHp, classify, findFights, latestFight, missingHp, playersByActivity, potionsUsed, seconds, select, stealRate, steals, tally, twoSided, worstMoment, type Metric, type Selection, type Target } from '../src/model';
 import { parseLog, YOU } from '../src/parser';
 
 const read = (f: string) => readFileSync(new URL(f === 'a' ? '../demo/banners-nemesis.log' : `./fixtures/${f}.log`, import.meta.url), 'utf8');
@@ -52,6 +52,12 @@ describe('log A, Banner\'s Nemesis (the demo)', () => {
     expect(a.by('cheal')).toEqual({ 'banner\'s nemesis': 12855, null: 6193 }); // 6193: one heal whose source the log does not name
     expect(a.get('cheal').total - 6193).toBe(tally(ev, 'steal', { side: a.side, fights: a.fights, target: 'all', excluded: new Set() }).total);
   });
+  it('estimates the boss hitpoints as damage taken minus healing taken', () => {
+    const boss = bossHp(a.log, a.fights[0])!;
+    expect([boss.id, boss.start, boss.max]).toEqual(["banner's nemesis", 851985, 856769]); // 871 033 damage, 19 048 healed; the first heal came before any damage
+    expect(boss.pts.at(-1)!.v).toBe(0);
+    expect(boss.pts.every((p, i) => i === 0 || p.t >= boss.pts[i - 1].t)).toBe(true);
+  });
   it('ties every lifesteal heal to the hit above it', () => {
     const list = steals(select(a.log, a.fights, { fight: 0, range: null }), a.side);
     expect(list.map(e => [e.n, e.from!.n])).toEqual([[1617, 3233], [1566, 3131], [1639, 3277], [1672, 3343], [1624, 3248], [1625, 3249], [1509, 3018], [1603, 3206]]);
@@ -87,6 +93,12 @@ describe('log B, Fatal Bug', () => {
     const sum = (k: string, list = boss) => list.filter(e => e.k === k).reduce((s, e) => s + e.n, 0);
     expect([sum('d'), sum('h')]).toEqual([258179, 257929]);
     expect(sum('d', boss.slice(phase + 1)) - sum('h', boss.slice(phase + 1))).toBe(250000);
+  });
+  it('estimates the boss hitpoints, also when a phase heals it to full', () => {
+    const boss = bossHp(b.log, b.fights[0])!;
+    expect([boss.max, boss.start]).toEqual([250000, 250]); // the log starts with the boss nearly dead, then a heal to full, then 250 000 of damage
+    expect(boss.pts.at(-1)!.v).toBe(0);
+    expect(Math.max(...boss.pts.map(p => p.v))).toBe(250000);
   });
   it('keeps mana loss out of the hitpoint balance', () => {
     const mana = b.log.events.filter(e => e.mana);
