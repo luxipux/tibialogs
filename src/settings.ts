@@ -10,15 +10,16 @@ export interface Settings {
   sides: Record<Id, Side>; // corrections made by the user
   hidden: boolean;
   gap: number;
+  remember: boolean; // keep the last logs in this browser, see history.ts
 }
 
 const KEY = 'who-hit-what';
-const fresh = (): Settings => ({ owner: '', roles: {}, sides: {}, hidden: false, gap: 10 });
+const fresh = (): Settings => ({ owner: '', roles: {}, sides: {}, hidden: false, gap: 10, remember: true });
 
 export function loadSettings(): Settings {
   try { return { ...fresh(), ...JSON.parse(localStorage.getItem(KEY) ?? '{}') }; } catch { return fresh(); }
 }
-/** Names, roles and switches only. The log itself is never stored. */
+/** Names, roles and switches only. Logs go to history.ts, and only when `remember` is on. */
 export function saveSettings(x: Settings) {
   try { localStorage.setItem(KEY, JSON.stringify(x)); } catch { /* storage may be blocked; the app works without it */ }
 }

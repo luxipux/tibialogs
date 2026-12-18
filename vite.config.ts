@@ -11,4 +11,8 @@ const demo = {
   transformIndexHtml: (html: string) =>
     html.replace('%DEMO%', () => gzipSync(readFileSync(new URL('./demo/banners-nemesis.log', import.meta.url)), { level: 9 }).toString('base64')),
 };
-export default defineConfig({ base: './', build: { modulePreload: false }, plugins: [demo, viteSingleFile()] });
+// STANDALONE=1 is the GitHub Pages build: no link back to the tibia-changes site.
+export default defineConfig({
+  base: './', build: { modulePreload: false }, plugins: [demo, viteSingleFile()],
+  define: { __STANDALONE__: JSON.stringify(process.env.STANDALONE === '1') },
+});

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { anonymiseLog } from '../src/anon';
 import { aliases, bossHp, classify, findFights, latestFight, missingHp, playersByActivity, potionsUsed, seconds, select, stealRate, steals, tally, twoSided, worstMoment, type Metric, type Selection, type Target } from '../src/model';
+import { fingerprint } from '../src/history';
 import { parseLog, YOU } from '../src/parser';
 
 const read = (f: string) => readFileSync(new URL(f === 'a' ? '../demo/banners-nemesis.log' : `./fixtures/${f}.log`, import.meta.url), 'utf8');
@@ -174,5 +175,14 @@ describe('hidden names', () => {
   it('keeps a creature whose name contains a player name', () => {
     const text = '10:00:00 Captain Banner loses 5 hitpoints due to an attack by Banner.';
     expect(anonymiseLog(text, new Map([['banner', 'Player 1']]))).toContain('Captain Banner loses 5 hitpoints due to an attack by Player 1.');
+  });
+});
+
+describe('history', () => {
+  it('gives the same log the same fingerprint, and another log another one', () => {
+    const a = read('a'), b = read('b');
+    expect(fingerprint(a)).toBe(fingerprint(a));
+    expect(fingerprint(a)).not.toBe(fingerprint(b));
+    expect(fingerprint(a + ' ')).not.toBe(fingerprint(a));
   });
 });

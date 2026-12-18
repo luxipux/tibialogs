@@ -7,6 +7,7 @@ import {
 } from './model';
 import { decode, isSteal, parseLog, YOU, type HpEvent, type Id, type ParsedLog } from './parser';
 import { loadSettings, ROLE_COLOR, ROLES, saveSettings, type Preload, type Role, type Settings } from './settings';
+import * as past from './history';
 import { drawTimeline, placeTip } from './timeline';
 
 const blank = document.documentElement.cloneNode(true) as HTMLElement; // the empty page, for "save"
@@ -106,25 +107,26 @@ function start(error = '') {
   data = null;
   own();
   const err = h('p', { class: 'err', role: 'alert' }, error);
-  const go = (text: string) => { err.textContent = load(text); };
+  const go = (text: string) => { err.textContent = openLog(text); };
   const area = h('textarea', {
     'aria-label': 'Server Log text', spellcheck: 'false', placeholder: "21:15:20 Captain Banner loses 305 hitpoints due to your attack.\n21:15:21 You heal yourself for 412 hitpoints.",
     onpaste: () => setTimeout(() => go(area.value)),
   });
   app.className = '';
   app.replaceChildren(h('main', { class: 'start' },
-    homeLink(), h('h1', {}, 'Who Hit What?'),
+    homeLink(), h('h1', {}, 'tibialogs'),
     h('p', {}, 'Paste your Tibia Server Log or drop the file here. See who did the damage, who healed, and when it got dangerous.'),
     area,
     h('div', { class: 'acts' }, h('button', { class: 'btn main', onclick: () => go(area.value) }, 'Show results'), h('button', { class: 'btn', onclick: pickFile }, 'Choose a file'),
       demoText() && h('button', { class: 'btn', onclick: () => void showDemo() }, 'Show the demo')),
     err,
+    historyBox(),
     h('p', { class: 'dim' }, 'Your log stays in this browser. Nothing is uploaded.')));
 }
 async function readFile(f: File) {
   const text = decode(await f.arrayBuffer());
   own();
-  const error = load(text);
+  const error = openLog(text);
   if (error) start(error);
 }
 function pickFile() {
@@ -132,8 +134,44 @@ function pickFile() {
   input.click();
 }
 
-/** The link back to the site that hosts this page. A file opened from disk has no such site. */
-const homeLink = () => /^http/.test(location.protocol) && !preload && h('a', { class: 'home', href: './#tools' }, '‹ Tibia changes');
+/** A log the visitor gave us (not the demo, not a saved file): show it and keep it in the history. Returns an error message, or ''. */
+function openLog(text: string): string {
+  const error = load(text);
+  const d = data;
+  if (!error && d && set.remember) {
+    const last = d.fights[latestFight(d.fights)];
+    void past.remember(text, { title: last ? name(last.boss) : 'Log', fights: d.fights.length, lines: d.log.lines });
+  }
+  return error;
+}
+
+/** "Recent logs" on the start screen. It fills in when the browser has answered. */
+function historyBox() {
+  const box = h('section', { class: 'history', 'aria-label': 'Recent logs' });
+  const fill = async () => {
+    const items = await past.list();
+    const when = (t: number) => new Date(t).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+    box.replaceChildren(
+      h('div', { class: 'hhead' },
+        h('strong', {}, 'Recent logs'),
+        h('span', { class: 'grow' }),
+        h('label', { class: 'check', title: 'Keep the last logs you open in this browser. They never leave it.' },
+          h('input', { type: 'checkbox', checked: set.remember, onchange: (e: Event) => { set.remember = (e.target as HTMLInputElement).checked; save(); void fill(); } }), 'Remember logs'),
+        items.length > 0 && h('button', { class: 'link', onclick: () => void past.clear().then(fill) }, 'Clear all')),
+      ...items.map(it => h('div', { class: 'hrow' },
+        h('button', {
+          class: 'hopen', title: 'Open this log',
+          onclick: () => void past.read(it.id).then(text => { if (text !== null) { own(); const e = load(text); if (e) start(e); } else void fill(); }),
+        }, h('b', {}, it.title), h('small', {}, ` ${plural(it.fights, 'fight')} · ${plural(it.lines, 'line')} · ${when(it.at)}`)),
+        h('button', { class: 'link', 'aria-label': `Remove ${it.title}`, title: 'Remove from history', onclick: () => void past.forget(it.id).then(fill) }, '✕'))),
+      ...(items.length ? [] : [h('p', { class: 'dim hnone' }, set.remember ? 'Logs you open will show up here.' : 'History is off.')]));
+  };
+  void fill();
+  return box;
+}
+
+/** The link back to the site that hosts this page. A file opened from disk has no such site, and neither has the standalone build. */
+const homeLink = () => !__STANDALONE__ && /^http/.test(location.protocol) && !preload && h('a', { class: 'home', href: './#tools' }, '‹ Tibia changes');
 
 /* ---------- demo ---------- */
 const demoText = () => $('#demo')?.textContent ?? '';
@@ -143,7 +181,7 @@ async function showDemo() {
     const bytes = Uint8Array.from(atob(demoText()), c => c.charCodeAt(0));
     const text = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
     persist = false; demo = true;
-    set = { owner: 'Guido', roles: {}, sides: {}, hidden: false, gap: 10 };
+    set = { owner: 'Guido', roles: {}, sides: {}, hidden: false, gap: 10, remember: false };
     load(text);
   } catch { start(); } // an old browser without DecompressionStream
 }
@@ -173,7 +211,7 @@ const demoBar = () => h('div', { class: 'demo' },
 function header(d: Data) {
   const label = (f: Fight) => `${name(f.boss)} · ${clock(f.start).slice(0, 5)}${d.log.hasSeconds ? ` · ${span(f.secs)}` : ''} · ${short(f.damage)}`;
   return h('header', {},
-    homeLink(), h('strong', { class: 'logo' }, 'Who Hit What?'),
+    homeLink(), h('strong', { class: 'logo' }, 'tibialogs'),
     h('select', { class: 'fight', 'aria-label': 'Fight', 'data-f': 'fight', onchange: (e: Event) => { pickFight(d, +(e.target as HTMLSelectElement).value); render(); } },
       ...d.fights.map((f, i) => h('option', { value: i, selected: i === d.sel.fight }, label(f))).reverse(),
       h('option', { value: -1, selected: d.sel.fight === -1 }, `Whole log · ${plural(d.fights.length, 'fight')}`)),
@@ -496,7 +534,7 @@ function standalone(d: Data): string {
   const keep = <T>(rows: Iterable<[Id, T]>) => Object.fromEntries([...rows].filter(([id]) => d.log.names.has(id)).map(([id, v]) => [rename(id), v]));
   const content: Preload = {
     log: set.hidden ? anonymiseLog(d.raw, d.alias) : d.raw,
-    settings: { owner: set.hidden ? '' : set.owner, roles: keep(Object.entries(set.roles)), sides: keep(d.side), hidden: set.hidden, gap: set.gap },
+    settings: { owner: set.hidden ? '' : set.owner, roles: keep(Object.entries(set.roles)), sides: keep(d.side), hidden: set.hidden, gap: set.gap, remember: false },
     excluded: [...d.excluded],
   };
   const page = blank.cloneNode(true) as HTMLElement;
@@ -509,7 +547,7 @@ function saveFile() {
   const slug = (boss ? name(boss) : 'tibia').toLowerCase().replace(/['’]/g, '').replace(/[^\p{L}\p{N}]+/gu, '-');
   const now = new Date(), day = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(x => String(x).padStart(2, '0')).join('-');
   const url = URL.createObjectURL(new Blob([standalone(d)], { type: 'text/html' }));
-  const a = h('a', { href: url, download: `who-hit-what-${slug}-${day}.html` });
+  const a = h('a', { href: url, download: `tibialogs-${slug}-${day}.html` });
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
   flash('[data-f=save]', set.hidden ? 'Saved without names' : 'Saved with names');
@@ -527,7 +565,7 @@ document.addEventListener('paste', e => { // in the demo, pasting anywhere opens
   const text = e.clipboardData?.getData('text/plain');
   if (!demo || !text || (e.target as Element).closest?.('input')) return;
   own();
-  const error = load(text);
+  const error = openLog(text);
   if (error) start(error);
 });
 let width = innerWidth;

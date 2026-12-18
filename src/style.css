@@ -116,3 +116,11 @@ footer input { color: var(--text); } footer input[type=number] { width: 52px; } 
   .tabs button { flex: 1; min-width: 0; min-height: 48px; padding: 4px; background: none; border: 0; border-top: 3px solid transparent; color: var(--dim); }
   .tabs button[aria-pressed=true] { color: var(--text); border-top-color: var(--focus); font-weight: 600; }
 }
+
+/* history on the start screen */
+.history { margin: 18px 0 14px; font-size: 14px; }
+.hhead { display: flex; align-items: center; gap: 12px; padding: 0 0 6px; border-bottom: 1px solid var(--line); }
+.hrow { display: flex; align-items: center; border-bottom: 1px solid var(--line); }
+.hopen { flex: 1; text-align: left; background: none; border: 0; padding: 7px 4px; cursor: pointer; }
+.hopen:hover { background: var(--raise); } .hopen small { color: var(--dim); }
+.hnone { margin: 8px 0 0; }
