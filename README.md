@@ -1,8 +1,8 @@
 # tibialogs
 
-Damage and healing meter for Tibia Server Logs. On the page it is called **Who Hit What?**
+Damage and healing meter for Tibia Server Logs. Runs in your browser and uploads nothing.
 
-**[Open the tool](https://tibia-changes-monsters-interactive-d4hg9n2pw2.openbot.site/who-hit-what.html)**. It starts with a demo fight, so you can look around without a log.
+**[Open the tool](https://luxipux.github.io/tibialogs/)**. It starts with a demo fight, so you can look around without a log.
 
 ![Damage, healing and a timeline of a Banner's Nemesis fight](docs/preview.png)
 
@@ -12,13 +12,15 @@ Damage and healing meter for Tibia Server Logs. On the page it is called **Who H
 - Ranks damage done, healing done, damage taken and more, for everyone, the boss only, or the rest.
 - Draws a timeline. Drag across it to count only that part.
 - Shows a player's worst moment: the ten seconds before their lowest point.
+- Estimates the boss's hitpoints (damage it took minus what it healed) and draws them falling over the fight.
+- Keeps your last 10 logs in this browser, so you can open them again.
 - **Lifesteal healing** tab: which hits healed the boss, and what share of each hit came back.
 - "Hide names" replaces player names, for screenshots and shared files.
 - "Save a file to share" makes one HTML file with the fight inside.
 
 ## Privacy
 
-There is no server. The log is read in the browser, is never uploaded and is never stored. Only names, roles and switches are remembered, in the browser's local storage. "Save a file to share" does put the log in the file, so turn on "Hide names" first if the names should stay private.
+There is no server. The log is read in the browser, is never uploaded. Names, roles and switches are remembered in the browser's local storage. The last 10 logs you open are kept in this browser's IndexedDB, packed, and can be removed one by one or all at once; untick "Remember logs" on the start screen to keep none. "Save a file to share" does put the log in the file, so turn on "Hide names" first if the names should stay private.
 
 ## How it reads the log
 
@@ -26,6 +28,7 @@ There is no server. The log is read in the browser, is never uploaded and is nev
 - A heal tagged `(lifesteal)` belongs to the damage line right above it, if both are about the same creature in the same second.
 - Lifesteal differs between bosses, often 50 to 100%, so the tool measures the share and does not assume one.
 - Missing hitpoints are an estimate: the tool assumes full health when the log starts.
+- Boss hitpoints are an estimate too: the end of the fight counts as the boss's death, so the real number is higher if it lived. A heal back to full between phases is taken into account.
 - Lines with hitpoints that it cannot read are counted at the bottom of the page.
 
 ## Development
@@ -49,7 +52,7 @@ npm run build   # one file: dist/index.html
 
 Never commit a raw log, because it has other players' names in it. Keep raw logs in `raw/` (ignored by git) and make a clean copy with `scripts/make-fixture.mjs`.
 
-To publish a new version, build it and replace `who-hit-what.html` on the tibia-changes site with `dist/index.html`. A push here does not update the site.
+Every push to `main` is tested, built and published to GitHub Pages by `.github/workflows/pages.yml`. The Pages build (`STANDALONE=1`) has no link back to the tibia-changes site.
 
 ## Credits and licence
 
