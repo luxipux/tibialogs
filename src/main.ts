@@ -21,6 +21,7 @@ const METRICS: Record<Metric, { name: string; unit: string; parts: string; none:
   healrec: { name: 'Healing received', unit: 'per second', parts: 'Sources', none: 'Unknown source' },
   ctaken: { name: 'Creatures: damage taken', unit: 'per second', parts: 'Sources', none: 'Unknown source' },
   cdmg: { name: 'Creatures: damage done', unit: 'DPS', parts: 'Targets', none: 'Unknown source' },
+  cheal: { name: 'Creatures: healing done', unit: 'HPS', parts: 'Targets', none: 'Unknown source' },
   steal: { name: 'Lifesteal healing', unit: 'HPS', parts: 'Healed', none: 'Unknown hit' },
 };
 const STEAL_TAB = 3;
@@ -252,7 +253,7 @@ function bar(r: { n: number }, t: { total: number; rows: { n: number }[] }, o: {
 }
 
 function details(d: Data, w: Win, r: Row, i: number): Node[] {
-  const id = r.id, side = id === null ? null : d.side.get(id)!, heals = w.metric === 'heal' || w.metric === 'healrec';
+  const id = r.id, side = id === null ? null : d.side.get(id)!, heals = w.metric === 'heal' || w.metric === 'healrec' || w.metric === 'cheal';
   const parts = [...r.parts].map(([k, p]) => ({ id: k, ...p })).sort((a, b) => b.n - a.n);
   const facts = [plural(r.hits, heals ? 'heal' : 'hit'), `average ${fmt(r.n / r.hits)}`, `biggest ${fmt(r.max)}`];
   if (!heals) facts.push(`crits ${pct(r.crits, r.hits)}`);

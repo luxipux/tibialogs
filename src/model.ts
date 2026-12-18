@@ -105,7 +105,7 @@ export function seconds(fights: Fight[], sel: Selection): number {
   return fights[sel.fight]?.secs ?? fights.reduce((s, f) => s + f.secs, 0);
 }
 
-export type Metric = 'dmg' | 'heal' | 'taken' | 'healrec' | 'cdmg' | 'ctaken' | 'steal';
+export type Metric = 'dmg' | 'heal' | 'taken' | 'healrec' | 'cdmg' | 'ctaken' | 'cheal' | 'steal';
 export type Target = 'all' | 'boss' | 'rest' | { id: Id };
 export interface Part { n: number; hits: number }
 export interface Row extends Part {
@@ -129,6 +129,7 @@ function place(e: HpEvent, metric: Metric, side: Sides): [Id | null, Id | null] 
     case 'ctaken': return e.k === 'd' && to === 'creature' ? [e.to, e.by] : undefined;
     case 'steal': return isSteal(e) && to === 'creature' ? [e.from?.to ?? null, e.to] : undefined;
     case 'healrec': return e.k === 'h' && to === 'player' ? [e.to, healer(e)] : undefined;
+    case 'cheal': { const by = healer(e); return e.k === 'h' && side.get(by ?? e.to) === 'creature' ? [by, e.to] : undefined; }
     case 'heal': { const by = healer(e); return e.k === 'h' && side.get(by ?? e.to) === 'player' ? [by, e.to] : undefined; }
   }
 }

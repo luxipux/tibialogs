@@ -47,6 +47,11 @@ describe('log A, Banner\'s Nemesis (the demo)', () => {
     expect(heal.rows.find(r => r.id === null)).toMatchObject({ n: 279, hits: 1 });
     expect(a.by('heal')[YOU]).toBe(738869);
   });
+  it('counts what creatures heal, lifesteal included, and leaves out what players heal', () => {
+    const ev = select(a.log, a.fights, { fight: 0, range: null });
+    expect(a.by('cheal')).toEqual({ 'banner\'s nemesis': 12855, null: 6193 }); // 6193: one heal whose source the log does not name
+    expect(a.get('cheal').total - 6193).toBe(tally(ev, 'steal', { side: a.side, fights: a.fights, target: 'all', excluded: new Set() }).total);
+  });
   it('ties every lifesteal heal to the hit above it', () => {
     const list = steals(select(a.log, a.fights, { fight: 0, range: null }), a.side);
     expect(list.map(e => [e.n, e.from!.n])).toEqual([[1617, 3233], [1566, 3131], [1639, 3277], [1672, 3343], [1624, 3248], [1625, 3249], [1509, 3018], [1603, 3206]]);
