@@ -15,12 +15,13 @@ Damage and healing meter for Tibia Server Logs. Runs in your browser and uploads
 - Estimates the boss's hitpoints (damage it took minus what it healed) and draws them falling over the fight.
 - Keeps your last 10 logs in this browser, so you can open them again.
 - **Lifesteal healing** tab: which hits healed the boss, and what share of each hit came back.
+- **Damage by spell** tab, if you add the Local Chat from the same time: how much each attack spell did, with its icon.
 - "Hide names" replaces player names, for screenshots and shared files.
 - "Save a file to share" makes one HTML file with the fight inside.
 
 ## Privacy
 
-There is no server. The log is read in the browser, is never uploaded. Names, roles and switches are remembered in the browser's local storage. The last 10 logs you open are kept in this browser's IndexedDB, packed, and can be removed one by one or all at once; untick "Remember logs" on the start screen to keep none. "Save a file to share" does put the log in the file, so turn on "Hide names" first if the names should stay private.
+There is no server. The log is read in the browser, is never uploaded. From a Local Chat only the attack spells are read (time, speaker, words); everything else is thrown away. Names, roles and switches are remembered in the browser's local storage. The last 10 logs you open are kept in this browser's IndexedDB, packed, and can be removed one by one or all at once; untick "Remember logs" on the start screen to keep none. "Save a file to share" does put the log and those casts in the file, so turn on "Hide names" first if the names should stay private.
 
 ## How it reads the log
 
@@ -30,6 +31,8 @@ There is no server. The log is read in the browser, is never uploaded. Names, ro
 - Missing hitpoints are an estimate: the tool assumes full health when the log starts.
 - Boss hitpoints are an estimate too: the end of the fight counts as the boss's death, so the real number is higher if it lived. A heal back to full between phases is taken into account.
 - Lines with hitpoints that it cannot read are counted at the bottom of the page.
+- Spells: the hits of one spell stand together in the log, and a cast in the chat takes the biggest such group of its caster in the same second. `exori gran mas nia` and `exevo mort ora` also get their second hit a second later, `exevo tempo mas san` explodes after three seconds.
+- Damage that no cast takes is shown as "No spell matched": auto-attacks, runes, or casts missing from the chat. An auto-attack in the same second as a spell that hit nothing can be counted to that spell.
 
 ## Development
 
@@ -48,6 +51,8 @@ npm run build   # one file: dist/index.html
 | `src/model.ts` | fights, rankings, lifesteal, worst moment |
 | `src/main.ts`, `src/timeline.ts` | the page and the chart |
 | `src/anon.ts` | the log without player names |
+| `src/spells.ts` | Local Chat, and which spell did which hit |
+| `src/spells.json` | spell names (`node scripts/fetch-spells.mjs`) and icons (`scripts/spell-icons.py`) |
 | `demo/`, `tests/fixtures/` | logs with made-up player names |
 
 Never commit a raw log, because it has other players' names in it. Keep raw logs in `raw/` (ignored by git) and make a clean copy with `scripts/make-fixture.mjs`.
@@ -55,6 +60,8 @@ Never commit a raw log, because it has other players' names in it. Keep raw logs
 Every push to `main` is tested, built and published to GitHub Pages by `.github/workflows/pages.yml`. The Pages build (`STANDALONE=1`) has no link back to the tibia-changes site.
 
 ## Credits and licence
+
+Spell names come from [TibiaWiki](https://tibia.fandom.com/). The icons are cut from the Tibia client. The icons are game graphics, © CipSoft GmbH, and the MIT licence does not cover them.
 
 The idea of a compact meter with ranked bars comes from [Details! Damage Meter](https://github.com/Tercioo/Details-Damage-Meter), a World of Warcraft addon. That addon is "All rights reserved"; this project contains no code, graphics or other files from it.
 

@@ -1,4 +1,5 @@
 import type { Id, Side } from './parser';
+import type { Cast } from './spells';
 
 export const ROLES = { knight: 'Knight', paladin: 'Paladin', sorcerer: 'Sorcerer', druid: 'Druid', monk: 'Monk' } as const;
 export type Role = keyof typeof ROLES;
@@ -25,4 +26,4 @@ export function saveSettings(x: Settings) {
 }
 
 /** What "Save a file to share" puts inside the page. */
-export interface Preload { log: string; settings: Settings; excluded: Id[] }
+export interface Preload { log: string; settings: Settings; excluded: Id[]; casts?: Cast[] }

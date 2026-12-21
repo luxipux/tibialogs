@@ -35,6 +35,11 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding:
 .home { color: var(--dim); text-decoration: none; padding: 4px 4px 4px 0; } .home:hover { color: var(--text); text-decoration: underline; }
 .demo { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; margin-bottom: 8px; padding: 6px 8px 6px 11px; background: var(--win); border: 1px solid var(--line); border-left: 3px solid var(--focus); }
 
+/* Local Chat */
+.chatbox { margin: 10px 0 0; font-size: 14px; } .chatbox summary { cursor: pointer; color: var(--dim); } .chatbox p { margin: 6px 0; }
+.start .chatbox textarea { height: 120px; }
+.chatarea { display: block; width: calc(100% - 16px); margin: 0 8px; height: 120px; resize: vertical; }
+
 /* view switch */
 .views { display: flex; gap: 2px; }
 .views button { background: none; border: 1px solid transparent; border-bottom: 0; border-top: 2px solid transparent; padding: 4px 12px 5px; color: var(--dim); }
@@ -71,6 +76,8 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding:
 button.bar:hover { filter: brightness(1.18); } .bar:focus-visible { outline-offset: -2px; }
 .bar small { color: inherit; opacity: .85; }
 .who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .val { white-space: nowrap; }
+.bar.spell { height: 28px; padding-left: 5px; gap: 8px; } .bar.spell .who { flex: 1; }
+.bar.spell img, .noicon { width: 24px; height: 24px; flex: none; } .noicon { background: #2c3136; border: 1px solid var(--line); }
 .none { color: var(--dim); padding: 12px 8px; margin: 0; }
 h2 { font-size: 14px; margin: 4px 6px 0; padding-left: 7px; border-left: 3px solid var(--c); }
 h3 { font-size: 12px; font-weight: 600; color: var(--dim); margin: 10px 8px 3px; }
@@ -110,7 +117,8 @@ footer input { color: var(--text); } footer input[type=number] { width: 52px; } 
   .btn, .link, select, .check, .seg button, input:not([type=checkbox]) { min-height: 34px; } .back { padding: 4px 14px 8px; }
   .wins { display: block; } .win, .demo ~ .wins .win { height: auto; min-height: 55vh; } .body { overflow: visible; }
   .bar { height: 34px; }
-  .tab0 .win:nth-child(2), .tab0 .time, .tab1 .win:nth-child(1), .tab1 .time, .tab2 .wins, .tab3 .time, .views { display: none; } .tab3 .win { min-height: 0; margin-bottom: 8px; }
+  .tab0 .win:nth-child(2), .tab0 .time, .tab1 .win:nth-child(1), .tab1 .time, .tab2 .wins, .tab3 .time, .tab4 .time, .views { display: none; } .tab3 .win, .tab4 .win { min-height: 0; margin-bottom: 8px; }
+  .tab4 .wins { display: flex; flex-direction: column; } .tab4 .win:nth-child(2) { order: -1; } /* on a phone the spells come before the list of casters */
   .time { margin-top: 0; } .time .grow { flex: 0 0 100%; } .ev { grid-template-columns: 56px 52px minmax(0, 1fr) 84px; gap: 6px; padding: 2px 4px; }
   .tabs { display: flex; position: fixed; inset: auto 0 0; background: var(--raise); border-top: 1px solid var(--line); z-index: 3; padding-bottom: env(safe-area-inset-bottom); }
   .tabs button { flex: 1; min-width: 0; min-height: 48px; padding: 4px; background: none; border: 0; border-top: 3px solid transparent; color: var(--dim); }

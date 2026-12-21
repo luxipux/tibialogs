@@ -2,8 +2,10 @@
  * The last logs a visitor opened, kept in this browser only (IndexedDB), packed with gzip.
  * Every function fails quietly: where storage is blocked the app simply has no history.
  */
+import type { Cast } from './spells';
+
 export interface HistoryItem { id: string; at: number; title: string; fights: number; lines: number }
-interface Stored extends HistoryItem { gz: boolean; data: Blob | string }
+interface Stored extends HistoryItem { gz: boolean; data: Blob | string; casts?: Cast[] } // casts: from a Local Chat, see spells.ts
 
 export const KEEP = 10;
 const DB = 'tibialogs', STORE = 'logs';
@@ -45,18 +47,21 @@ export async function list(): Promise<HistoryItem[]> {
   } catch { return []; }
 }
 
-export async function remember(text: string, about: { title: string; fights: number; lines: number }): Promise<void> {
+/** casts left out: keep the ones already stored for this log. An empty list removes them. */
+export async function remember(text: string, about: { title: string; fights: number; lines: number }, casts?: Cast[]): Promise<void> {
   try {
-    const rec: Stored = { id: fingerprint(text), at: Date.now(), ...about, ...(await pack(text)) };
+    const id = fingerprint(text);
+    casts ??= ((await done((await store('readonly')).get(id))) as Stored | undefined)?.casts;
+    const rec: Stored = { id, at: Date.now(), ...about, ...(await pack(text)), casts };
     await done((await store('readwrite')).put(rec));
     for (const old of (await list()).slice(KEEP)) await forget(old.id);
   } catch { /* no history, no harm */ }
 }
 
-export async function read(id: string): Promise<string | null> {
+export async function read(id: string): Promise<{ text: string; casts: Cast[] } | null> {
   try {
     const r = (await done((await store('readonly')).get(id))) as Stored | undefined;
-    return r ? await unpack(r) : null;
+    return r ? { text: await unpack(r), casts: r.casts ?? [] } : null;
   } catch { return null; }
 }
 

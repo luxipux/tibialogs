@@ -8,6 +8,7 @@ import {
 import { decode, isSteal, parseLog, YOU, type HpEvent, type Id, type ParsedLog } from './parser';
 import { loadSettings, ROLE_COLOR, ROLES, saveSettings, type Preload, type Role, type Settings } from './settings';
 import * as past from './history';
+import { assignSpells, bySpell, castsFor, parseChat, spellIcon, spellName, type Cast } from './spells';
 import { drawTimeline, placeTip } from './timeline';
 
 const blank = document.documentElement.cloneNode(true) as HTMLElement; // the empty page, for "save"
@@ -25,7 +26,7 @@ const METRICS: Record<Metric, { name: string; unit: string; parts: string; none:
   cheal: { name: 'Creatures: healing done', unit: 'HPS', parts: 'Targets', none: 'Unknown source' },
   steal: { name: 'Lifesteal healing', unit: 'HPS', parts: 'Healed', none: 'Unknown hit' },
 };
-const STEAL_TAB = 3;
+const STEAL_TAB = 3, SPELL_TAB = 4;
 const PALETTE = ['#4a90e2', '#e8743b', '#19a88b', '#e0559a', '#a58bf0', '#b8b23a', '#5fc3e4', '#e58a8a', '#7fbf5a', '#c77bd8'];
 const GREY = '#70767b', CREATURE = '#9a5f4a';
 
@@ -35,6 +36,8 @@ interface Data {
   sel: Selection; target: Target; excluded: Set<Id>; wins: [Win, Win];
   hpWho: Id | null; chart: 'dmg' | 'heal'; tab: number; // tab: what a phone shows; a wide screen only tells STEAL_TAB from the rest
   thief: Id | null; // lifesteal view: only this creature
+  casts: Cast[]; spell: Map<HpEvent, Cast>; // from the Local Chat; empty without one
+  spellWho: Id | null; chatError: string;
 }
 let set: Settings = loadSettings(), persist = true, demo = false, data: Data | null = null;
 let view: { ev: Indexed[]; secs: number; tallies: [Tally, Tally]; boss: BossHp | null };
@@ -47,16 +50,17 @@ function analyse(d: Data) {
   d.players = playersByActivity(d.log, d.side);
   d.alias = aliases(d.players);
   d.both = twoSided(d.log, d.side);
+  d.spell = assignSpells(d.log.events, d.casts);
 }
 /** Returns an error message, or '' when the log is on screen. */
-function load(text: string, excluded: Id[] = []): string {
+function load(text: string, excluded: Id[] = [], casts: Cast[] = []): string {
   const log = parseLog(text);
   if (!log.events.length) return 'No damage or healing lines found. Paste the text of your Server Log channel.';
   const d: Data = {
     raw: text, log, side: new Map(), fights: [], players: [], alias: new Map(), both: new Set(),
     sel: { fight: -1, range: null }, target: 'all', excluded: new Set(excluded),
     wins: [{ metric: 'dmg', open: null, worst: false }, { metric: 'heal', open: null, worst: false }],
-    hpWho: null, chart: 'dmg', tab: 0, thief: null,
+    hpWho: null, chart: 'dmg', tab: 0, thief: null, casts, spell: new Map(), spellWho: null, chatError: '',
   };
   analyse(d);
   pickFight(d, latestFight(d.fights));
@@ -107,16 +111,22 @@ function start(error = '') {
   data = null;
   own();
   const err = h('p', { class: 'err', role: 'alert' }, error);
-  const go = (text: string) => { err.textContent = openLog(text); };
+  const go = (text: string) => { err.textContent = openLog(text, chat.value); };
+  const chat = h('textarea', { id: 'chat', 'aria-label': 'Local Chat text', spellcheck: 'false', placeholder: '19:52:01 Your Character [500]: exori gran mas pug' });
+  const more = h('details', { class: 'chatbox' },
+    h('summary', {}, 'Add Local Chat for damage by spell (optional)'),
+    h('p', { class: 'dim' }, 'Paste the chat from the same time, with seconds in the timestamps. Only the attack spells are read from it; everything else is thrown away.'),
+    chat);
   const area = h('textarea', {
     'aria-label': 'Server Log text', spellcheck: 'false', placeholder: "21:15:20 Captain Banner loses 305 hitpoints due to your attack.\n21:15:21 You heal yourself for 412 hitpoints.",
-    onpaste: () => setTimeout(() => go(area.value)),
+    onpaste: () => setTimeout(() => { if (!more.open) go(area.value); }), // with the chat box open, wait for the button
   });
   app.className = '';
   app.replaceChildren(h('main', { class: 'start' },
     homeLink(), h('h1', {}, 'tibialogs'),
     h('p', {}, 'Paste your Tibia Server Log or drop the file here. See who did the damage, who healed, and when it got dangerous.'),
     area,
+    more,
     h('div', { class: 'acts' }, h('button', { class: 'btn main', onclick: () => go(area.value) }, 'Show results'), h('button', { class: 'btn', onclick: pickFile }, 'Choose a file'),
       demoText() && h('button', { class: 'btn', onclick: () => void showDemo() }, 'Show the demo')),
     err,
@@ -125,8 +135,10 @@ function start(error = '') {
 }
 async function readFile(f: File) {
   const text = decode(await f.arrayBuffer());
+  // A chat file dropped on an open log belongs to that log.
+  if (data && !demo && parseChat(text).length && !parseLog(text).events.length) return showChat(data, text);
   own();
-  const error = openLog(text);
+  const error = openLog(text, document.querySelector<HTMLTextAreaElement>('#chat')?.value);
   if (error) start(error);
 }
 function pickFile() {
@@ -135,14 +147,43 @@ function pickFile() {
 }
 
 /** A log the visitor gave us (not the demo, not a saved file): show it and keep it in the history. Returns an error message, or ''. */
-function openLog(text: string): string {
+function openLog(text: string, chat = ''): string {
   const error = load(text);
   const d = data;
-  if (!error && d && set.remember) {
-    const last = d.fights[latestFight(d.fights)];
-    void past.remember(text, { title: last ? name(last.boss) : 'Log', fights: d.fights.length, lines: d.log.lines });
+  if (error || !d) return error;
+  keep(d);
+  if (chat.trim()) showChat(d, chat);
+  return '';
+}
+function keep(d: Data, casts?: Cast[]) {
+  if (!persist || !set.remember) return;
+  const last = d.fights[latestFight(d.fights)];
+  void past.remember(d.raw, { title: last ? name(last.boss) : 'Log', fights: d.fights.length, lines: d.log.lines }, casts);
+}
+
+/* ---------- Local Chat ---------- */
+/** Matches a pasted chat to the open log. Returns an error message, or ''. */
+function addChat(d: Data, text: string): string {
+  if (!d.log.hasSeconds) return 'This log has no seconds in its timestamps, so casts cannot be matched to hits.';
+  const chat = parseChat(text);
+  if (!chat.length) return 'No attack spells found. Paste the Local Chat with its timestamps, seconds included.';
+  const { casts, owner } = castsFor(d.log, chat, set.owner);
+  const spell = assignSpells(d.log.events, casts);
+  if (!spell.size) return 'None of those casts fall on a hit in this log. Is the chat from the same time?';
+  d.casts = casts; d.spell = spell;
+  if (owner && owner !== set.owner) { set.owner = owner; save(); } // the chat tells who recorded the log
+  keep(d, casts);
+  return '';
+}
+function showChat(d: Data, text: string) {
+  d.chatError = addChat(d, text);
+  d.tab = SPELL_TAB;
+  // Open the latest fight that the chat covers.
+  if (!d.chatError) {
+    const covered = d.fights.findLastIndex(f => d.log.events.slice(f.from, f.to).some(e => d.spell.has(e)));
+    if (covered >= 0 && !d.log.events.slice(d.fights[d.sel.fight]?.from ?? 0, d.fights[d.sel.fight]?.to).some(e => d.spell.has(e))) pickFight(d, covered);
   }
-  return error;
+  render();
 }
 
 /** "Recent logs" on the start screen. It fills in when the browser has answered. */
@@ -161,7 +202,7 @@ function historyBox() {
       ...items.map(it => h('div', { class: 'hrow' },
         h('button', {
           class: 'hopen', title: 'Open this log',
-          onclick: () => void past.read(it.id).then(text => { if (text !== null) { own(); const e = load(text); if (e) start(e); } else void fill(); }),
+          onclick: () => void past.read(it.id).then(x => { if (x) { own(); const e = load(x.text, [], x.casts); if (e) start(e); } else void fill(); }),
         }, h('b', {}, it.title), h('small', {}, ` ${plural(it.fights, 'fight')} · ${plural(it.lines, 'line')} · ${when(it.at)}`)),
         h('button', { class: 'link', 'aria-label': `Remove ${it.title}`, title: 'Remove from history', onclick: () => void past.forget(it.id).then(fill) }, '✕'))),
       ...(items.length ? [] : [h('p', { class: 'dim hnone' }, set.remember ? 'Logs you open will show up here.' : 'History is off.')]));
@@ -197,7 +238,7 @@ function render(focus?: string) {
   view = { ev, secs: seconds(d.fights, d.sel), tallies: [tally(ev, d.wins[0].metric, ctx), tally(ev, d.wins[1].metric, ctx)], boss: fight ? bossHp(d.log, fight) : null };
   tip.hidden = true;
   app.className = `tab${d.tab}`;
-  app.replaceChildren(header(d), ...(demo ? [demoBar()] : []), views(d), h('main', { class: 'wins' }, ...(d.tab === STEAL_TAB ? stealWins(d) : [win(d, 0), win(d, 1)])), timeline(d), tabs(d), footer(d));
+  app.replaceChildren(header(d), ...(demo ? [demoBar()] : []), views(d), h('main', { class: 'wins' }, ...(d.tab === STEAL_TAB ? stealWins(d) : d.tab === SPELL_TAB ? spellWins(d) : [win(d, 0), win(d, 1)])), timeline(d), tabs(d), footer(d));
   document.querySelectorAll('.body').forEach((b, i) => { b.scrollTop = focus === `${i}worst-open` ? b.scrollHeight : scroll[i] ?? 0; });
   paintTimeline(d);
   focus = focus?.replace('worst-open', 'back');
@@ -284,9 +325,11 @@ function notices(d: Data, w: Win, i: number) {
   });
 }
 
-function bar(r: { n: number }, t: { total: number; rows: { n: number }[] }, o: { label: string; color: string; f?: string; onclick?: () => void; title?: string; note?: string }) {
+function bar(r: { n: number }, t: { total: number; rows: { n: number }[] }, o: { label: string; color: string; f?: string; onclick?: () => void; title?: string; note?: string; icon?: string }) {
   const rate = data!.log.hasSeconds ? `${fmt(r.n / view.secs)}, ` : '', width = (100 * r.n) / (t.rows[0].n || 1);
-  return h(o.onclick ? 'button' : 'div', { class: 'bar', style: `--c:${o.color};--w:${width.toFixed(2)}%`, 'data-f': o.f, onclick: o.onclick, title: o.title },
+  const icon = o.icon === undefined ? false : o.icon ? h('img', { src: o.icon, alt: '', width: 24, height: 24 }) : h('i', { class: 'noicon' });
+  return h(o.onclick ? 'button' : 'div', { class: `bar${icon ? ' spell' : ''}`, style: `--c:${o.color};--w:${width.toFixed(2)}%`, 'data-f': o.f, onclick: o.onclick, title: o.title },
+    icon,
     h('span', { class: 'who' }, o.label, o.note && h('small', {}, ` ${o.note}`)),
     h('span', { class: 'val' }, fmt(r.n), h('small', {}, ` (${rate}${pct(r.n, t.total)})`)));
 }
@@ -302,6 +345,11 @@ function details(d: Data, w: Win, r: Row, i: number): Node[] {
   if (id === null) out.push(h('p', { class: 'dim pad' }, 'The log does not say where this came from.'));
   if (w.metric === 'taken' && id !== null) out.push(h('button', { class: 'btn wide', 'data-f': `${i}worst`, onclick: () => { w.worst = true; render(`${i}worst-open`); } }, 'Show the worst 10 seconds'));
 
+  if (w.metric === 'dmg' && id !== null && d.casts.some(c => c.by === id)) {
+    const hits: HpEvent[] = [];
+    tally(view.ev, 'dmg', context(d), (who, e) => { if (who === id) hits.push(e); });
+    out.push(h('h3', {}, 'Spells'), ...spellBars(d, hits));
+  }
   out.push(h('h3', {}, METRICS[w.metric].parts), ...parts.map(p => {
     const only = w.metric === 'dmg' && p.id !== null ? () => { d.target = { id: p.id! }; w.open = null; render(`${i}tone`); } : undefined;
     return bar(p, { total: r.n, rows: parts }, { label: name(p.id, w.metric), color: color(p.id), f: `${i}part${p.id}`, onclick: only, title: only && 'Show everyone who hit this target', note: `${fmt(p.hits)}×` });
@@ -400,6 +448,63 @@ function stealWins(d: Data) {
     list.length > shown.length && h('p', { class: 'dim pad' }, `The first ${fmt(shown.length)} of ${fmt(list.length)}. Pick a shorter range to see the rest.`))];
 }
 
+/* ---------- damage by spell ---------- */
+const spellColor = (words: string | null, k: number) => (words === null ? GREY : PALETTE[k % PALETTE.length]);
+function spellBars(d: Data, hits: HpEvent[]): Node[] {
+  const s = bySpell(hits, d.spell), scale = { total: s.total, rows: [{ n: Math.max(...s.rows.map(r => r.n)) }] };
+  return s.rows.map((r, k) => bar(r, scale, {
+    label: r.words === null ? 'No spell matched' : spellName(r.words), color: spellColor(r.words, k),
+    icon: r.words === null ? '' : spellIcon(r.words),
+    note: r.words === null ? `${fmt(r.hits)}×` : `${plural(r.casts, 'cast')}, ${fmt(r.n / r.casts)} each`,
+    title: r.words === null ? 'Auto-attacks, runes, or casts that the chat does not show' : `${r.words} · ${plural(r.hits, 'hit')}, biggest ${fmt(r.max)}, crits ${pct(r.crits, r.hits)}`,
+  }));
+}
+/** Damage in view per player whose casts are known, and the player on screen. */
+function spellData(d: Data) {
+  const casters = new Set(d.casts.map(c => c.by)), hits = new Map<Id, HpEvent[]>();
+  const t = tally(view.ev, 'dmg', context(d), (id, e) => {
+    if (id === null || !casters.has(id)) return;
+    const a = hits.get(id);
+    if (a) a.push(e); else hits.set(id, [e]);
+  });
+  const players = t.rows.filter(r => r.id !== null && hits.has(r.id));
+  const who = d.spellWho !== null && hits.has(d.spellWho) ? d.spellWho : hits.has(YOU) ? YOU : players[0]?.id ?? null;
+  return { players, hits, who, list: (who !== null && hits.get(who)) || [] };
+}
+function chatPanel(d: Data): Node[] {
+  if (demo) return [
+    h('p', { class: 'pad' }, 'The demo has no Local Chat. Open your own log, then add the chat from the same time.'),
+    h('button', { class: 'btn main wide', 'data-f': 'own2', onclick: () => start() }, 'Use your own log'),
+  ];
+  const area = h('textarea', { class: 'chatarea', 'aria-label': 'Local Chat text', spellcheck: 'false', 'data-f': 'chattext', placeholder: '19:52:01 Your Character [500]: exori gran mas pug' });
+  return [
+    h('p', { class: 'pad' }, 'Paste your Local Chat from the same time to see which spell did which damage. It needs seconds in the timestamps. Only the attack spells are read; everything else is thrown away.'),
+    area,
+    h('button', { class: 'btn main wide', 'data-f': 'chatgo', onclick: () => showChat(d, area.value) }, 'Show damage by spell'),
+    h('p', { class: 'err pad', role: 'alert' }, d.chatError),
+  ];
+}
+function spellWins(d: Data): Node[] {
+  const box = (title: string, head: (Node | false)[], ...kids: Node[]) => h('section', { class: 'win', 'aria-label': title }, h('div', { class: 'title' }, ...head), h('div', { class: 'body' }, ...kids));
+  if (!d.casts.length) return [box('Damage by spell', [h('strong', {}, 'Damage by spell')], ...chatPanel(d))];
+  const { players, hits, who, list } = spellData(d);
+  const matched = (a: HpEvent[]) => a.reduce((s, e) => s + (d.spell.has(e) ? e.n : 0), 0);
+  const top = { total: players.reduce((s, r) => s + r.n, 0), rows: players };
+  const total = list.reduce((s, e) => s + e.n, 0);
+  return [
+    box('Who cast', [h('strong', {}, 'Who cast')],
+      ...players.map(r => bar(r, top, {
+        label: name(r.id), color: r.id === who ? color(r.id) : GREY, note: `${pct(matched(hits.get(r.id!)!), r.n)} with a spell`, f: `caster${r.id}`,
+        onclick: () => { d.spellWho = r.id; render(); },
+      })),
+      h('p', { class: 'dim pad' }, players.length ? 'Players whose casts are in the chat. A spell gets the hits that land with its words, so an auto-attack in the same second as a miss can be counted to it.' : 'No casts hit anything in the selected range.'),
+      h('button', { class: 'btn wide', 'data-f': 'chatoff', onclick: () => { d.casts = []; d.spell = new Map(); d.chatError = ''; keep(d, []); render(); } }, 'Remove this Local Chat'),
+      h('p', { class: 'dim pad' }, 'Spell names from TibiaWiki. Spell icons © CipSoft GmbH.')),
+    box('Spells', [h('strong', {}, who === null ? 'Spells' : name(who)), targetSwitch(d, 1) as Node, h('span', { class: 'sum' }, fmt(total), h('small', {}, ` · ${fmt(total / view.secs)} DPS`))],
+      ...(list.length ? spellBars(d, list) : [h('p', { class: 'none' }, 'Nothing in the selected range.')])),
+  ];
+}
+
 /* ---------- timeline ---------- */
 function bounds(d: Data): [number, number] {
   return d.sel.range ?? (view.ev.length ? [view.ev[0].e.t, view.ev.at(-1)!.e.t] : [0, 0]);
@@ -422,7 +527,7 @@ function timeline(d: Data) {
   const low = d.hpWho && worstMoment(d.log, d.hpWho, view.ev);
   return h('section', { class: 'time', 'aria-label': 'Timeline' },
     h('div', { class: 'title' },
-      stealing ? h('strong', {}, 'Lifesteal HPS') : h('span', { class: 'seg', role: 'group', 'aria-label': 'Chart' }, seg('dmg', 'DPS'), seg('heal', 'HPS')),
+      stealing ? h('strong', {}, 'Lifesteal HPS') : d.tab === SPELL_TAB && d.casts.length ? h('strong', {}, 'DPS by spell') : h('span', { class: 'seg', role: 'group', 'aria-label': 'Chart' }, seg('dmg', 'DPS'), seg('heal', 'HPS')),
       h('label', { class: 'hpwho' }, '≈ Missing HP', h('select', { 'data-f': 'hp', onchange: (e: Event) => { d.hpWho = (e.target as HTMLSelectElement).value; render(); } },
         ...d.players.map(p => h('option', { value: p, selected: p === d.hpWho }, name(p))))),
       low && h('button', { class: 'link', 'data-f': 'low', title: 'Show the worst 10 seconds', onclick: () => {
@@ -439,6 +544,17 @@ function paintTimeline(d: Data) {
   const box = $('.chart');
   if (!view.ev.length || !box.clientWidth) return box.replaceChildren();
   const [lo, hi] = bounds(d), hits = new Map<Id | null, { t: number; n: number }[]>();
+  const hp = d.hpWho ? missingHp(d.log, d.hpWho) : [], hpName = d.hpWho ? name(d.hpWho) : '';
+  const boss = view.boss ? { name: name(view.boss.id), max: view.boss.max, start: view.boss.start, pts: view.boss.pts } : undefined;
+  const select = (a: number, z: number) => { d.sel.range = [a, z]; render(''); };
+  if (d.tab === SPELL_TAB && d.casts.length) {
+    const { list } = spellData(d);
+    const layers = bySpell(list, d.spell).rows.map((r, k) => ({
+      name: r.words === null ? 'No spell matched' : spellName(r.words), color: spellColor(r.words, k),
+      events: list.filter(e => (d.spell.get(e)?.words ?? null) === r.words),
+    }));
+    return drawTimeline(box, { lo, hi, unit: 'DPS', fine: true, layers, hp, hpName, boss }, select);
+  }
   const metric = d.tab === STEAL_TAB ? 'steal' : d.chart;
   const t = tally(metric === 'steal' ? stealData(d).ev : view.ev, metric, context(d), (id, e) => { const a = hits.get(id); if (a) a.push(e); else hits.set(id, [e]); });
   // The same player always sits at the same height of the stack; hits without a source go on top.
@@ -446,21 +562,21 @@ function paintTimeline(d: Data) {
   drawTimeline(box, {
     lo, hi, unit: METRICS[metric].unit, fine: d.log.hasSeconds,
     layers: order.map(r => ({ name: name(r.id, metric), color: color(r.id), events: hits.get(r.id)! })),
-    hp: d.hpWho ? missingHp(d.log, d.hpWho) : [], hpName: d.hpWho ? name(d.hpWho) : '',
-    boss: view.boss ? { name: name(view.boss.id), max: view.boss.max, start: view.boss.start, pts: view.boss.pts } : undefined,
-  }, (a, z) => { d.sel.range = [a, z]; render(''); });
+    hp, hpName, boss,
+  }, select);
 }
 
 function tabs(d: Data) {
   const b = (i: number, text: string) => h('button', { 'aria-pressed': String(d.tab === i), 'data-f': `tab${i}`, onclick: () => { d.tab = i; render(); scrollTo(0, 0); } }, text);
-  return h('nav', { class: 'tabs', 'aria-label': 'View' }, b(0, METRICS[d.wins[0].metric].name), b(1, METRICS[d.wins[1].metric].name), b(2, 'Timeline'), b(STEAL_TAB, 'Lifesteal'));
+  return h('nav', { class: 'tabs', 'aria-label': 'View' }, b(0, METRICS[d.wins[0].metric].name), b(1, METRICS[d.wins[1].metric].name), b(2, 'Timeline'), b(STEAL_TAB, 'Lifesteal'), b(SPELL_TAB, 'Spells'));
 }
 /** The same choice on a wide screen. */
 function views(d: Data) {
-  const n = steals(view.ev, d.side).reduce((s, e) => s + e.n, 0), on = d.tab === STEAL_TAB;
+  const n = steals(view.ev, d.side).reduce((s, e) => s + e.n, 0);
   const b = (tab: number, pressed: boolean, f: string, ...text: (string | Node | false)[]) =>
     h('button', { 'aria-pressed': String(pressed), 'data-f': f, onclick: () => { d.tab = tab; render(); } }, ...text);
-  return h('nav', { class: 'views', 'aria-label': 'View' }, b(0, !on, 'vmain', 'Damage and healing'), b(STEAL_TAB, on, 'vsteal', METRICS.steal.name, n > 0 && h('small', {}, ` ${short(n)}`)));
+  return h('nav', { class: 'views', 'aria-label': 'View' }, b(0, d.tab < STEAL_TAB, 'vmain', 'Damage and healing'), b(STEAL_TAB, d.tab === STEAL_TAB, 'vsteal', METRICS.steal.name, n > 0 && h('small', {}, ` ${short(n)}`)),
+    b(SPELL_TAB, d.tab === SPELL_TAB, 'vspell', 'Damage by spell'));
 }
 function footer(d: Data) {
   const odd = d.log.odd.length, text = `${plural(d.log.lines, 'line')}, ${fmt(odd)} with hitpoints not recognised`;
@@ -505,6 +621,12 @@ function report(d: Data) {
     fed.rows.forEach((r, k) => out.push(`${k + 1}. ${name(r.id, 'steal')}: ${fmt(r.n)} (${pct(r.n, fed.total)})`));
     return out.join('\n');
   }
+  if (d.tab === SPELL_TAB && d.casts.length) {
+    const { who, list } = spellData(d), s = bySpell(list, d.spell);
+    if (who !== null) out.push('', `${name(who)}, damage by spell${target}: ${fmt(s.total)}`);
+    s.rows.forEach((r, k) => out.push(`${k + 1}. ${r.words === null ? 'No spell matched' : spellName(r.words)}: ${fmt(r.n)} (${pct(r.n, s.total)}${r.words === null ? '' : `, ${plural(r.casts, 'cast')}`})`));
+    return out.join('\n');
+  }
   d.wins.forEach((w, i) => {
     const t = view.tallies[i];
     out.push('', `${METRICS[w.metric].name}${w.metric === 'dmg' ? target : ''}: ${fmt(t.total)}`);
@@ -536,6 +658,7 @@ function standalone(d: Data): string {
     log: set.hidden ? anonymiseLog(d.raw, d.alias) : d.raw,
     settings: { owner: set.hidden ? '' : set.owner, roles: keep(Object.entries(set.roles)), sides: keep(d.side), hidden: set.hidden, gap: set.gap, remember: false },
     excluded: [...d.excluded],
+    casts: d.casts.flatMap(c => { const by = c.by === YOU || !set.hidden ? c.by : d.alias.get(c.by)?.toLowerCase(); return by ? [{ ...c, by }] : []; }),
   };
   const page = blank.cloneNode(true) as HTMLElement;
   page.querySelector('#demo')?.remove();
@@ -563,7 +686,7 @@ addEventListener('drop', e => {
 });
 document.addEventListener('paste', e => { // in the demo, pasting anywhere opens the visitor's own log
   const text = e.clipboardData?.getData('text/plain');
-  if (!demo || !text || (e.target as Element).closest?.('input')) return;
+  if (!demo || !text || (e.target as Element).closest?.('input, textarea')) return;
   own();
   const error = openLog(text);
   if (error) start(error);
@@ -574,5 +697,5 @@ addEventListener('resize', () => { if (data && innerWidth !== width) { width = i
 if (preload) {
   persist = false; // names and roles from someone else's file do not belong in this browser's settings
   set = preload.settings;
-  load(preload.log, preload.excluded);
+  load(preload.log, preload.excluded, preload.casts);
 } else void showDemo();
