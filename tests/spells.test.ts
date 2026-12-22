@@ -60,5 +60,29 @@ describe('damage by spell', () => {
       ['exori gran mas pug', 220, 2, 1],
       [null, 100, 2, 0],
     ]);
+    expect(rows.map(r => r.targets)).toEqual([1, 2, 0]); // the echo hits the same dragon again
+  });
+  it('gives a spell with one target only its own hit', () => {
+    const l = parseLog(`
+20:00:01 A dragon loses 60 hitpoints due to your attack.
+20:00:01 A dragon loses 100 hitpoints due to your attack.
+20:00:01 A dragon loses 20 hitpoints due to your attack. (overpower charm)
+20:00:09 A dragon loses 20 hitpoints due to your attack. (overpower charm)
+`);
+    const said = [1, 9].map(s => ({ t: 72000 + s, by: YOU, words: 'exori amp pug' }));
+    expect(bySpell(l.events, assignSpells(l.events, said)).rows.map(r => [r.words, r.n, r.casts, r.targets])).toEqual([['exori amp pug', 140, 2, 1], [null, 60, 0, 0]]); // at :09 the charm killed the target first
+  });
+  it('counts targets per cast without charm lines, and only casts that hit', () => {
+    const l = parseLog(`
+20:00:01 A dragon loses 100 hitpoints due to your attack.
+20:00:01 A dragon loses 55 hitpoints due to your attack. (overpower charm)
+20:00:01 A dragon loses 100 hitpoints due to your attack.
+20:00:01 A dragon loses 100 hitpoints due to your attack.
+20:00:05 A dragon loses 100 hitpoints due to your attack.
+20:00:05 A dragon loses 100 hitpoints due to your attack.
+`);
+    const said = [1, 5, 9].map(s => ({ t: 72000 + s, by: YOU, words: 'exori gran mas pug' }));
+    const [row] = bySpell(l.events, assignSpells(l.events, said)).rows;
+    expect([row.casts, row.hits, row.targets]).toEqual([2, 6, 2.5]);
   });
 });

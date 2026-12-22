@@ -76,7 +76,7 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding:
 button.bar:hover { filter: brightness(1.18); } .bar:focus-visible { outline-offset: -2px; }
 .bar small { color: inherit; opacity: .85; }
 .who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .val { white-space: nowrap; }
-.bar.spell { height: 28px; padding-left: 5px; gap: 8px; } .bar.spell .who { flex: 1; }
+.bar.spell { height: auto; min-height: 36px; padding-block: 2px; padding-left: 5px; gap: 8px; line-height: 1.2; } .bar.spell .who { flex: 1; white-space: normal; } .bar.spell .who small { display: block; }
 .bar.spell img, .noicon { width: 24px; height: 24px; flex: none; } .noicon { background: #2c3136; border: 1px solid var(--line); }
 .none { color: var(--dim); padding: 12px 8px; margin: 0; }
 h2 { font-size: 14px; margin: 4px 6px 0; padding-left: 7px; border-left: 3px solid var(--c); }

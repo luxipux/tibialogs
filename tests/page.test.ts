@@ -111,6 +111,7 @@ describe('Copy for Discord', () => {
     await vi.waitFor(() => expect($('[data-f=vspell]')).toBeTruthy());
     $('[data-f=vspell]').click();
     expect(await copy()).toMatch(/, damage by spell: 300[\s\S]*3 casts/);
+    expect($('.bar.spell .who').textContent).toContain('3 casts, 100 each, avg 1.0 target');
     button('Another log').click();
     show(LOG); $('[data-f=vspell]').click();
     expect(await copy()).toContain('Healing done: 0');

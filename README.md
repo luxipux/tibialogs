@@ -18,7 +18,7 @@ Damage and healing meter for Tibia Server Logs. Runs in your browser and uploads
 - Estimates the boss's hitpoints (damage it took minus what it healed) and draws them falling over the fight. The number is a lower bound.
 - Keeps your last 10 logs in this browser, so you can open them again.
 - **Lifesteal healing** tab: which hits healed the boss, and what share of each hit came back.
-- **Damage by spell** tab, if you add the Local Chat from the same time: how much each attack spell did, with its icon. Under it, **Rotation** is a timeline of the whole fight on the same time axis as the DPS chart: a row for each spell of the chosen player and a row for each player. Drag to zoom in.
+- **Damage by spell** tab, if you add the Local Chat from the same time: how much each attack spell did, with its icon, and how many targets a cast hit on average. Under it, **Rotation** is a timeline of the whole fight on the same time axis as the DPS chart: a row for each spell of the chosen player and a row for each player. Drag to zoom in.
 - **Compare** tab: two fights side by side, from the same log or from one of your last logs, with the change for the whole team and for each player.
 - **Debuffs and charms** tab: how much damage Expose Weakness added and Sap Strength prevented (estimates), charm damage, procs such as Momentum, and what Low Blow and Savage Blow added (estimates).
 - "Copy for Discord" copies the view on screen (the two open windows, Lifesteal, Damage by spell, Compare or Debuffs and charms) as a short table that stays aligned in a message. "Image card" makes a picture of the same view; names are hidden until you tick "Show player names".
@@ -45,6 +45,7 @@ There is no server. The log is read in the browser and is never uploaded. To che
 - Lines with hitpoints that it cannot read are counted at the bottom of the page.
 - Spells: the hits of one spell stand together in the log, and a cast in the chat takes the biggest such group of its caster in the same second. `exori gran mas nia` and `exevo mort ora` also get their second hit a second later, `exevo tempo mas san` explodes after three seconds.
 - Damage that no cast takes is shown as "No spell matched": auto-attacks, runes, or casts missing from the chat. An auto-attack in the same second as a spell that hit nothing can be counted to that spell.
+- Targets per cast: the hits of a cast, without charm damage. For a spell that hits twice, the bigger of the two. A spell with one target gets only the biggest hit. If the charm killed the target before the spell could hit it, that is one target. Only casts with damage in the log count: the log has no line for a target that is immune, and maybe none for one off your screen, so for other players the average can be too low. For spells that hit an area, an auto-attack at the same moment can add one.
 - A gap in Rotation is 4 seconds or more without an attack spell. Time when less than a third of the team was hitting is left out, for example a phase change. Runes, healing and support spells are not shown, and the chat misses casts that were out of your screen, so a gap is not always a pause.
 - Compare always takes whole fights. "You" is whoever recorded each log.
 

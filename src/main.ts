@@ -527,10 +527,11 @@ function spellBars(d: Data, hits: HpEvent[]): Node[] {
   return s.rows.map((r, k) => bar(r, scale, {
     label: r.words === null ? 'No spell matched' : spellName(r.words), color: spellColor(r.words, k),
     icon: r.words === null ? '' : spellIcon(r.words),
-    note: r.words === null ? `${fmt(r.hits)}×` : `${plural(r.casts, 'cast')}, ${fmt(r.n / r.casts)} each`,
-    title: r.words === null ? 'Auto-attacks, runes, or casts that the chat does not show' : `${r.words} · ${plural(r.hits, 'hit')}, biggest ${fmt(r.max)}, crits ${pct(r.crits, r.hits)}`,
+    note: r.words === null ? `${fmt(r.hits)}×` : `${plural(r.casts, 'cast')}, ${fmt(r.n / r.casts)} each${r.targets ? `, avg ${targetsText(r)}` : ''}`,
+    title: r.words === null ? 'Auto-attacks, runes, or casts that the chat does not show' : `${r.words} · ${plural(r.hits, 'hit')}, biggest ${fmt(r.max)}, crits ${pct(r.crits, r.hits)}${r.targets ? ` · on average ${targetsText(r)} hit per cast${r.targets > 1 ? '; an auto-attack at the same moment can count as one' : ''}` : ''}`,
   }));
 }
+const targetsText = (r: { targets: number }) => `${r.targets.toFixed(1)} target${r.targets.toFixed(1) === '1.0' ? '' : 's'}`;
 /** Damage in view per player whose casts are known, and the player on screen. */
 function spellData(d: Data) {
   const casters = new Set(d.casts.map(c => c.by)), hits = new Map<Id, HpEvent[]>();
@@ -1092,7 +1093,7 @@ function report(d: Data) {
   if (d.tab === SPELL_TAB && d.casts.length) {
     const { who, list } = spellData(d), s = bySpell(list, d.spell);
     if (who !== null) out.push('', `${name(who)}, damage by spell${target}: ${fmt(s.total)}`);
-    s.rows.forEach((r, k) => out.push(`${k + 1}. ${r.words === null ? 'No spell matched' : spellName(r.words)}: ${fmt(r.n)} (${pct(r.n, s.total)}${r.words === null ? '' : `, ${plural(r.casts, 'cast')}`})`));
+    s.rows.forEach((r, k) => out.push(`${k + 1}. ${r.words === null ? 'No spell matched' : spellName(r.words)}: ${fmt(r.n)} (${pct(r.n, s.total)}${r.words === null ? '' : `, ${plural(r.casts, 'cast')}${r.targets ? `, avg ${targetsText(r)}` : ''}`})`));
     const r = who !== null && rotations(d)?.find(x => x.id === who);
     if (r) out.push('', `Attack spells: ${paceText(r)}`);
     return out.join('\n');
