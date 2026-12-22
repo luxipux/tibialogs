@@ -68,3 +68,77 @@ it('gives the copy button its own text back after two quick clicks', async () =>
   expect(b.textContent).toBe('Copy results');
   vi.useRealTimers();
 });
+
+describe('Copy for Discord', () => {
+  let copied = '';
+  const copy = async () => { copied = ''; $('[data-f=discord]').click(); await vi.waitFor(() => expect(copied).toBeTruthy()); return copied; };
+  const pick = (q: string, value: string) => { const s = $<HTMLSelectElement>(q); s.value = value; s.dispatchEvent(new Event('change')); };
+  const show = (log: string, chat = '') => { $<HTMLTextAreaElement>('#log').value = log; $<HTMLTextAreaElement>('#chat').value = chat; button('Show results').click(); };
+  const HURT = `${LOG}\n20:00:06 You lose 70 hitpoints due to an attack by a dragon.\n20:00:07 A dragon loses 10 hitpoints due to an attack by Testowa Osoba.`;
+  beforeEach(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (t: string) => { copied = t; } } }));
+
+  it('copies the two open windows', async () => {
+    show(HURT);
+    expect(await copy()).toMatch(/Damage done: 310[\s\S]*Healing done: 0/);
+    pick('[data-f="0metric"]', 'taken'); pick('[data-f="1metric"]', 'ctaken');
+    expect(await copy()).toMatch(/Damage taken: 70[\s\S]*Creatures: damage taken: 310/);
+    expect(copied).not.toMatch(/Damage done|Healing done/);
+  });
+  it('copies a table once when both windows show the same', async () => {
+    show(HURT);
+    pick('[data-f="1metric"]', 'dmg');
+    expect((await copy()).match(/Damage done/g)).toHaveLength(1);
+  });
+  it('copies an opened player, and their worst 10 seconds', async () => {
+    show(HURT);
+    pick('[data-f="1metric"]', 'taken');
+    $('[data-f="0rowyou"]').click(); $('[data-f="1rowyou"]').click();
+    expect(await copy()).toMatch(/, damage done: 300[^\n]*\n1\. \S*dragon 300[\s\S]*, damage taken: 70/i);
+    $('[data-f="1worst"]').click();
+    expect(await copy()).toContain(', damage in the worst 10 seconds: 70\n');
+  });
+  it('copies the spells, and the two windows when there is no chat', async () => {
+    show(LOG, CHAT);
+    await vi.waitFor(() => expect($('[data-f=vspell]')).toBeTruthy());
+    $('[data-f=vspell]').click();
+    expect(await copy()).toMatch(/, damage by spell: 300[\s\S]*3 casts/);
+    button('Another log').click();
+    show(LOG); $('[data-f=vspell]').click();
+    expect(await copy()).toContain('Healing done: 0');
+  });
+  it('copies the comparison of two fights', async () => {
+    show(`${LOG}\n${LOG.replaceAll('20:00', '20:30').replaceAll('100', '200')}`);
+    $('[data-f=vcompare]').click();
+    expect(await copy()).toMatch(/dragon 20:30 vs .*dragon 20:00/i);
+    expect(copied).toMatch(/^Damage +600 +300 +\+100%$/m);
+  });
+
+  it('draws the same view on the image card, without names until they are ticked', async () => {
+    const drawn: string[] = [];
+    const g = { fillRect() {}, measureText: () => ({ width: 1 }), fillText: (x: string) => { drawn.push(x); } };
+    const ctx = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(g as never);
+    const card = () => { drawn.length = 0; $('[data-f=card]').click(); return drawn.join('\n'); };
+    const close = () => $('dialog.card').remove();
+    const TWO = `${HURT}\n${HURT.replaceAll('20:00', '20:30').replaceAll('100', '200')}`;
+    show(TWO, CHAT);
+    await vi.waitFor(() => expect($('[data-f=vspell]')).toBeTruthy());
+    $('[data-f=vmain]').click();
+    const NICK = /Testowa|Testowy/, seen: string[] = [];
+    for (const [i, m] of [['0', 'taken'], ['1', 'ctaken']]) pick(`[data-f="${i}metric"]`, m);
+    seen.push(card());
+    expect(seen[0]).toMatch(/Damage taken · 70[\s\S]*Creatures: damage taken · 310/);
+    close();
+    $('[data-f="0rowyou"]').click(); seen.push(card()); close();
+    $('[data-f="0worst"]').click(); seen.push(card()); close();
+    expect(seen[2]).toContain('damage in the worst 10 seconds · 70');
+    pick('[data-f="0metric"]', 'dmg'); seen.push(card());
+    expect(seen[3]).toMatch(/Player \d/);
+    const box = $<HTMLInputElement>('dialog.card input'); box.checked = true; drawn.length = 0; box.dispatchEvent(new Event('change'));
+    expect(drawn.join()).toMatch(NICK);
+    close();
+    for (const v of ['vsteal', 'vspell', 'vcompare']) { if (v === 'vcompare') pick('select[aria-label=Fight]', '1'); $(`[data-f=${v}]`).click(); seen.push(card()); close(); }
+    expect(seen[6]).toMatch(/20:30 vs .*20:00/);
+    for (const x of seen) expect(x).not.toMatch(NICK);
+    ctx.mockRestore();
+  });
+});

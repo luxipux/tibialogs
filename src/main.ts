@@ -9,7 +9,7 @@ import { decode, isSteal, parseLog, YOU, type HpEvent, type Id, type ParsedLog }
 import { loadSettings, ROLE_COLOR, ROLES, saveSettings, type Preload, type Role, type Settings } from './settings';
 import * as past from './history';
 import { openCard } from './card';
-import { discordText, summarise } from './share';
+import { discordText, summarise, type Section, type Shot } from './share';
 import { assignSpells, bySpell, castsFor, parseChat, spellIcon, spellName, type Cast } from './spells';
 import { longestGap, rotation, teamSeconds, type Rotation } from './rotation';
 import { earlier, lines, perSecond, sameBoss, totals, change, type Measure, type Opened } from './compare';
@@ -282,8 +282,8 @@ function header(d: Data) {
     h('span', { class: 'grow' }),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', 'data-f': 'hide', checked: set.hidden, onchange: (e: Event) => { set.hidden = (e.target as HTMLInputElement).checked; save(); render(); } }), 'Hide names'),
     h('button', { class: 'btn', 'data-f': 'copy', onclick: () => void copy('[data-f=copy]', report(d)) }, 'Copy results'),
-    h('button', { class: 'btn', 'data-f': 'discord', onclick: () => void copy('[data-f=discord]', discordText(shared(d, true))) }, 'Copy for Discord'),
-    h('button', { class: 'btn', 'data-f': 'card', onclick: () => openCard(names => shared(d, names), !set.hidden, 'tibialogs-card.png') }, 'Image card'),
+    h('button', { class: 'btn', 'data-f': 'discord', onclick: () => void copy('[data-f=discord]', discordText(shot(d))), title: 'The view on screen as a table for a message' }, 'Copy for Discord'),
+    h('button', { class: 'btn', 'data-f': 'card', onclick: () => openCard(names => (names ? shot(d) : nameless(() => shot(d))), !set.hidden, 'tibialogs-card.png'), title: 'The view on screen as a picture' }, 'Image card'),
     h('button', { class: 'btn', 'data-f': 'save', title: `A page with this log inside, ${set.hidden ? 'without player names' : 'including player names'}`, onclick: saveFile }, 'Save a file to share'),
     !demo && h('button', { class: 'btn', 'data-f': 'new', onclick: () => start() }, 'Another log'));
 }
@@ -359,6 +359,11 @@ function bar(r: { n: number }, t: { total: number; rows: { n: number }[] }, o: {
     h('span', { class: 'val' }, fmt(r.n), h('small', {}, ` (${rate}${pct(r.n, t.total)})`)));
 }
 
+function hitsOf(d: Data, id: Id | null): HpEvent[] {
+  const hits: HpEvent[] = [];
+  tally(view.ev, 'dmg', context(d), (who, e) => { if (who === id) hits.push(e); });
+  return hits;
+}
 function details(d: Data, w: Win, r: Row, i: number): Node[] {
   const id = r.id, side = id === null ? null : d.side.get(id)!, heals = w.metric === 'heal' || w.metric === 'healrec' || w.metric === 'cheal';
   const parts = [...r.parts].map(([k, p]) => ({ id: k, ...p })).sort((a, b) => b.n - a.n);
@@ -371,9 +376,7 @@ function details(d: Data, w: Win, r: Row, i: number): Node[] {
   if (w.metric === 'taken' && id !== null) out.push(h('button', { class: 'btn wide', 'data-f': `${i}worst`, onclick: () => { w.worst = true; render(`${i}worst-open`); } }, 'Show the worst 10 seconds'));
 
   if (w.metric === 'dmg' && id !== null && d.casts.some(c => c.by === id)) {
-    const hits: HpEvent[] = [];
-    tally(view.ev, 'dmg', context(d), (who, e) => { if (who === id) hits.push(e); });
-    out.push(h('h3', {}, 'Spells'), ...spellBars(d, hits));
+    out.push(h('h3', {}, 'Spells'), ...spellBars(d, hitsOf(d, id)));
   }
   out.push(h('h3', {}, METRICS[w.metric].parts), ...parts.map(p => {
     const only = w.metric === 'dmg' && p.id !== null ? () => { d.target = { id: p.id! }; w.open = null; render(`${i}tone`); } : undefined;
@@ -657,13 +660,15 @@ function compareWins(d: Data): Node[] {
       other !== d && h('p', { class: 'dim pad' }, '“You” is whoever recorded each log.')),
   ];
 }
+const compareTitle = (d: Data, r: NonNullable<ReturnType<typeof compared>>) =>
+  [[d, d.sel.fight] as const, [r.other, r.fight] as const].map(([o, i]) => { const f = o.fights[i]; return `${o.log.names.get(f.boss) ?? f.boss} ${clock(f.start).slice(0, 5)}`; }).join(' vs ');
 function compareText(d: Data): string | null {
   const r = compared(d);
   if (!r) return null;
-  const who = namer(d, r.other), title = (o: Opened, i: number) => { const f = o.fights[i]; return `${o.log.names.get(f.boss) ?? f.boss} ${clock(f.start).slice(0, 5)}`; };
+  const who = namer(d, r.other);
   const [label, unit] = MEASURES[d.cmp.measure], show = (n: number | null) => (n === null ? 'not there' : fmt(n));
   const pair = (x: string, y: string, z: string) => `${x} vs ${y}${z && ` (${z})`}`;
-  return [`${title(d, d.sel.fight)} vs ${title(r.other, r.fight)}`, '',
+  return [compareTitle(d, r), '',
     ...fightRows(r).map(([k, x, y, z]) => `${k}: ${pair(x, y, z)}`), '', `${label}${perSecond(r.a, r.b) ? `, ${unit}` : ''}:`,
     ...lines(r.a, r.b, d.cmp.measure).map(x => `${who(x.id)}: ${pair(show(x.a), show(x.b), changeText(x.change))}`)].join('\n');
 }
@@ -776,10 +781,58 @@ app.addEventListener('focusin', e => {
 /* ---------- sharing ---------- */
 const targetNote = (d: Data) =>
   d.target === 'all' ? '' : d.target === 'boss' ? '(boss)' : d.target === 'rest' ? '(without the boss)' : `(${name(d.target.id)})`;
-/** The fight on screen for Discord and the image card. Without `names`, players are "Player 1" and so on. */
-const shared = (d: Data, names: boolean) =>
-  summarise({ log: d.log, ctx: context(d), sel: d.sel, players: d.players, boss: view.boss, note: targetNote(d) },
-    id => (!names && id !== null && d.alias.get(id)) || (!names && id === YOU ? 'You' : name(id)));
+/** What one of the two windows shows: everyone, one player, or a player's worst 10 seconds. */
+function winSection(d: Data, i: 0 | 1): Section {
+  const w = d.wins[i], t = view.tallies[i], m = METRICS[w.metric], secs = d.log.hasSeconds ? view.secs : null;
+  const note = w.metric === 'dmg' && d.target !== 'all' ? ` ${targetNote(d)}` : '';
+  const heals = ['heal', 'healrec', 'cheal'].includes(w.metric);
+  if (!w.open) return { heals, head: m.name + note, unit: m.unit, secs, total: t.total, rows: t.rows.map(r => ({ name: name(r.id, w.metric), n: r.n })) };
+  const id = w.open.id, who = name(id, w.metric);
+  if (w.worst && id !== null) {
+    const by = new Map<Id | null, number>();
+    for (const { e } of worstMoment(d.log, id, view.ev)?.rows ?? []) if (e.k === 'd') by.set(e.by, (by.get(e.by) ?? 0) + e.n);
+    const rows = [...by].map(([k, n]) => ({ name: name(k, 'taken'), n })).sort((a, b) => b.n - a.n);
+    return { head: `${who}, damage in the worst 10 seconds`, unit: '', secs: null, total: rows.reduce((s, r) => s + r.n, 0), rows };
+  }
+  const r = t.rows.find(x => x.id === id), spells = w.metric === 'dmg' && d.casts.some(c => c.by === id);
+  const rows = !r ? [] : spells ? spellRows(d, hitsOf(d, id)) : [...r.parts].map(([k, p]) => ({ name: name(k, w.metric), n: p.n })).sort((a, b) => b.n - a.n);
+  return { heals, head: `${who}, ${m.name.toLowerCase()}${note}`, unit: m.unit, secs, total: r?.n ?? 0, rows };
+}
+const spellRows = (d: Data, hits: HpEvent[]) => bySpell(hits, d.spell).rows.map(r => ({ name: r.words === null ? 'No spell matched' : spellName(r.words), n: r.n }));
+/** The view on screen for Discord and the image card. A view with nothing to show yet gives the two windows. */
+function shot(d: Data): Shot {
+  const secs = d.log.hasSeconds ? view.secs : null, note = targetNote(d) && ` ${targetNote(d)}`;
+  const fight = (players = d.players) => summarise({ log: d.log, ctx: context(d), sel: d.sel, players, boss: view.boss }, name);
+  if (d.tab === STEAL_TAB) {
+    const { thief, thieves, fed } = stealData(d), healed = thieves.filter(x => thief === null || x.id === thief);
+    const t = { unit: METRICS.steal.unit, secs, total: fed.total, heals: true };
+    return { fight: { ...fight(), worst: null }, sections: [
+      { ...t, head: METRICS.steal.name, rows: healed.map(x => ({ name: name(x.id), n: x.n })) },
+      ...(fed.rows.length ? [{ ...t, head: 'From hits on', rows: fed.rows.map(r => ({ name: name(r.id, 'steal'), n: r.n })) }] : []),
+    ] };
+  }
+  if (d.tab === SPELL_TAB && d.casts.length) {
+    const { players, who, list } = spellData(d), pace = who !== null && rotations(d)?.find(x => x.id === who);
+    return { fight: { ...fight(), worst: null }, sections: [
+      { head: `Players with known spells${note}`, unit: 'DPS', secs, total: players.reduce((s, r) => s + r.n, 0), rows: players.map(r => ({ name: name(r.id), n: r.n })) },
+      ...(who === null ? [] : [{ head: `${name(who)}, damage by spell${note}`, unit: 'DPS', secs, total: list.reduce((s, e) => s + e.n, 0), rows: spellRows(d, list), foot: pace ? paceText(pace) : '' }]),
+    ] };
+  }
+  const c = d.tab === COMPARE_TAB && compared(d);
+  if (c) {
+    const [label, unit] = MEASURES[d.cmp.measure], who = namer(d, c.other), show = (n: number | null) => (n === null ? '–' : fmt(n));
+    return { versus: { title: compareTitle(d, c), totals: fightRows(c), head: perSecond(c.a, c.b) ? `${label}, ${unit}` : label,
+      players: lines(c.a, c.b, d.cmp.measure).map(x => [who(x.id), show(x.a), show(x.b), changeText(x.change)]) } };
+  }
+  const both = [winSection(d, 0), winSection(d, 1)], low = d.wins.find(w => w.worst && w.open?.id)?.open?.id;
+  return { fight: fight(low ? [low] : d.players), sections: both[0].head === both[1].head ? [both[0]] : both };
+}
+/** Runs `make` as if Hide names were on, so no name can slip through. */
+function nameless<T>(make: () => T): T {
+  const was = set.hidden;
+  set.hidden = true;
+  try { return make(); } finally { set.hidden = was; }
+}
 function report(d: Data) {
   const f = d.fights[d.sel.fight], [lo, hi] = bounds(d), off = [...d.excluded].filter(id => d.both.has(id));
   const note = targetNote(d), target = note && ` ${note}`;

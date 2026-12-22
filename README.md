@@ -17,7 +17,7 @@ Damage and healing meter for Tibia Server Logs. Runs in your browser and uploads
 - **Lifesteal healing** tab: which hits healed the boss, and what share of each hit came back.
 - **Damage by spell** tab, if you add the Local Chat from the same time: how much each attack spell did, with its icon. Under it, **Rotation** shows every cast on a time strip, casts a minute and the longest gaps.
 - **Compare** tab: two fights side by side, from the same log or from one of your last logs, with the change for the whole team and for each player.
-- "Copy for Discord" copies a short table that stays aligned in a message. "Image card" makes a picture of the result; names are hidden until you tick "Show player names".
+- "Copy for Discord" copies the view on screen (the two open windows, Lifesteal, Damage by spell or Compare) as a short table that stays aligned in a message. "Image card" makes a picture of the same view; names are hidden until you tick "Show player names".
 - "Hide names" replaces player names, for screenshots and shared files.
 - "Save a file to share" makes one HTML file with the fight inside.
 
