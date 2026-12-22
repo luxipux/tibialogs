@@ -9,6 +9,7 @@ export interface Settings {
   owner: string; // the character behind "You"
   roles: Record<Id, Role>;
   sides: Record<Id, Side>; // corrections made by the user
+  bosses?: Record<Id, Id>; // the boss the user chose, by the one the tool would take
   hidden: boolean;
   gap: number;
   remember: boolean; // keep the last logs in this browser, see history.ts

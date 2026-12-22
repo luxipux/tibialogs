@@ -130,6 +130,13 @@ describe('odd cases', () => {
     const log = parseLog([hit('10:00'), hit('10:01'), hit('10:02'), hit('10:07')].join('\n'));
     expect(findFights(log, classify(log)).map(f => f.damage)).toEqual([30, 10]);
   });
+  it('takes the boss the user chose, only where it was hit', () => {
+    const log = parseLog([hit('10:00:00', 'Splinter'), hit('10:00:01', 'Splinter'), hit('10:00:02', 'Shell'), hit('10:01:00', 'Splinter')].join('\n'));
+    const fights = findFights(log, classify(log), 10, { splinter: 'shell' });
+    expect(fights.map(f => [f.boss, f.auto])).toEqual([['shell', 'splinter'], ['splinter', 'splinter']]);
+    expect(fights[0].foes).toEqual([{ id: 'splinter', n: 20 }, { id: 'shell', n: 10 }]);
+    expect(bossHp(log, fights[0])).toMatchObject({ id: 'shell', max: 10 });
+  });
   it('starts a new fight at the boss line and pulls in hits from 5 s before', () => {
     const log = parseLog([hit('10:00:00'), hit('10:00:02'), hit('10:00:07', 'Big Boss'), '10:00:08 Your fight against Big Boss begins now (chosen difficulty: 1).', hit('10:00:09', 'Big Boss')].join('\n'));
     const fights = findFights(log, classify(log));
@@ -140,7 +147,7 @@ describe('odd cases', () => {
     expect(findFights(log, classify(log))).toEqual([]);
   });
   it('opens the latest fight that matters', () => {
-    const f = (damage: number) => ({ boss: 'x', from: 0, to: 0, start: 0, end: 0, secs: 1, damage });
+    const f = (damage: number) => ({ boss: 'x', auto: 'x', foes: [], from: 0, to: 0, start: 0, end: 0, secs: 1, damage });
     expect(latestFight([f(1000), f(900), f(5)])).toBe(1);
   });
   it('reads lifesteal with the dot after the tag and takes only the line right above, by the same creature', () => {

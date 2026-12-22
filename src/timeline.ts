@@ -8,24 +8,35 @@ export interface TimelineData {
   hpName: string;
   boss?: { name: string; max: number; start: number; pts: { t: number; v: number }[] }; // hitpoints it has left, whole fight
   fine: boolean; // false when the log has no seconds
+  left?: number; // room for the labels on the left
+  onHover?: (t: number | null) => void; // the time under the pointer
 }
 
 const STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600, 7200, 14400, 43200, 86400];
-const L = 58, R = 10, TOP = 8, H1 = 120, GAP = 18, H2 = 56, H3 = 56, AXIS = 20;
+export const R = 10;
+const TOP = 8, H1 = 120, GAP = 18, H2 = 56, H3 = 56, AXIS = 20;
+
+/** Round times for the labels of an axis with `perSecond` pixels a second. */
+export function ticks(lo: number, hi: number, perSecond: number, min = 1): number[] {
+  const step = STEPS.find(z => z >= min && z * perSecond >= 72) ?? 86400, out: number[] = [];
+  for (let t = Math.ceil(lo / step) * step; t <= hi; t += step) out.push(t);
+  return out;
+}
 
 function niceTop(max: number) {
   const p = 10 ** Math.floor(Math.log10(Math.max(max, 1)));
   return [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].find(m => m * p >= max)! * p;
 }
 
-/** Stacked bars per second on top, missing hitpoints below, the boss's hitpoints at the bottom, one shared time axis. Dragging picks a range. */
-export function drawTimeline(box: HTMLElement, d: TimelineData, onRange: (a: number, z: number) => void) {
+/** Stacked bars per second on top, missing hitpoints below, the boss's hitpoints at the bottom, one shared time axis. Dragging picks a range.
+ * Returns a function that moves the cursor to a time, or hides it. */
+export function drawTimeline(box: HTMLElement, d: TimelineData, onRange: (a: number, z: number) => void): (t: number | null) => void {
   box.replaceChildren();
-  const W = box.clientWidth, pw = W - L - R, HB = d.boss ? GAP + H3 : 0, H = TOP + H1 + GAP + H2 + HB + AXIS;
-  if (pw < 40) return;
+  const L = d.left ?? 58, W = box.clientWidth, pw = W - L - R, HB = d.boss ? GAP + H3 : 0, H = TOP + H1 + GAP + H2 + HB + AXIS;
+  if (pw < 40) return () => {};
   const len = d.hi - d.lo + 1, room = Math.max(20, Math.min(160, Math.floor(pw / 6)));
   const b = STEPS.find(x => (d.fine || x >= 60) && len / x <= room) ?? Math.ceil(len / room);
-  const n = Math.ceil(len / b), band = pw / n, x = (i: number) => L + i * band;
+  const n = Math.ceil(len / b), band = (pw * b) / len, x = (i: number) => L + Math.min(pw, i * band); // the last column can be narrower
   const total = new Float64Array(n), wide = (i: number) => Math.min(b, len - i * b);
   const per = d.layers.map(l => {
     const a = new Float64Array(n);
@@ -77,8 +88,7 @@ export function drawTimeline(box: HTMLElement, d: TimelineData, onRange: (a: num
     label(L - 7, y3 + H3 + 4, '0');
   }
 
-  const step = STEPS.find(z => z >= b && (z / b) * band >= 72) ?? 86400;
-  for (let t = Math.ceil(d.lo / step) * step; t <= d.hi; t += step) {
+  for (const t of ticks(d.lo, d.hi, band / b, b)) {
     const px = x((t - d.lo) / b);
     if (px >= L + 24 && px <= W - R - 24) label(px, H - 4, clock(t), 'middle');
   }
@@ -89,7 +99,7 @@ export function drawTimeline(box: HTMLElement, d: TimelineData, onRange: (a: num
     for (let i = 0; i < n; i++) {
       if (!per[k][i]) continue;
       const y0 = y(acc[i]), y1 = y((acc[i] += per[k][i]));
-      path += `M${x(i).toFixed(1)},${y0.toFixed(1)}V${y1.toFixed(1)}h${bw.toFixed(1)}V${y0.toFixed(1)}z`;
+      path += `M${x(i).toFixed(1)},${y0.toFixed(1)}V${y1.toFixed(1)}h${Math.min(bw, W - R - x(i)).toFixed(1)}V${y0.toFixed(1)}z`;
     }
     if (path) s('path', { d: path, fill: l.color }, svg);
   });
@@ -106,10 +116,11 @@ export function drawTimeline(box: HTMLElement, d: TimelineData, onRange: (a: num
   const sel = s('rect', { class: 'sel', y: TOP, height: H1 + GAP + H2 + HB, visibility: 'hidden' }, svg);
   const tip = document.querySelector<HTMLElement>('#tip')!;
   let at = -1, from: number | null = null;
-  const hide = () => { tip.hidden = true; at = -1; cur.setAttribute('visibility', 'hidden'); if (from === null) sel.setAttribute('visibility', 'hidden'); };
+  const hide = () => { tip.hidden = true; at = -1; d.onHover?.(null); cur.setAttribute('visibility', 'hidden'); if (from === null) sel.setAttribute('visibility', 'hidden'); };
+  const point = (i: number) => { cur.setAttribute('x', String(x(i))); cur.setAttribute('width', String(Math.max(1, x(i + 1) - x(i)))); cur.setAttribute('visibility', 'visible'); };
   const show = (i: number, px: number, py: number) => {
     at = i;
-    cur.setAttribute('x', String(x(i))); cur.setAttribute('visibility', 'visible');
+    point(i); d.onHover?.(d.lo + i * b);
     const a = d.lo + i * b, z = Math.min(d.hi, a + b - 1);
     const rows = d.layers.map((l, k) => ({ l, v: per[k][i] })).filter(r => r.v > 0).sort((p, q) => q.v - p.v).slice(0, 6);
     tip.replaceChildren(
@@ -128,7 +139,7 @@ export function drawTimeline(box: HTMLElement, d: TimelineData, onRange: (a: num
     show(i, ev.clientX, ev.clientY);
     if (from === null) return;
     const a = Math.min(i, from), z = Math.max(i, from);
-    sel.setAttribute('x', String(x(a))); sel.setAttribute('width', String((z - a + 1) * band)); sel.setAttribute('visibility', 'visible');
+    sel.setAttribute('x', String(x(a))); sel.setAttribute('width', String(x(z + 1) - x(a))); sel.setAttribute('visibility', 'visible');
   };
   svg.onpointerup = ev => {
     const i = index(ev), f = from;
@@ -146,6 +157,7 @@ export function drawTimeline(box: HTMLElement, d: TimelineData, onRange: (a: num
     const i = Math.max(0, Math.min(n - 1, at < 0 ? (dir > 0 ? 0 : n - 1) : at + dir)), r = svg.getBoundingClientRect();
     show(i, r.left + x(i), r.top + 30);
   };
+  return t => (t === null ? cur.setAttribute('visibility', 'hidden') : point(Math.max(0, Math.min(n - 1, Math.floor((t - d.lo) / b)))));
 }
 
 export function placeTip(tip: HTMLElement, px: number, py: number) {

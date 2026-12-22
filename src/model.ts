@@ -39,7 +39,9 @@ export function twoSided(log: ParsedLog, side: Sides): Set<Id> {
 }
 
 export interface Fight {
-  boss: Id; // from the start line, or the creature that took the most
+  boss: Id; // the user's choice, else auto
+  auto: Id; // from the start line, or the creature that took the most
+  foes: { id: Id; n: number }[]; // creatures that players hit, most damage first
   from: number; to: number; // events [from, to)
   start: number; end: number; // first and last hit
   secs: number; // first to last player hit on a creature
@@ -48,7 +50,8 @@ export interface Fight {
 
 const isCombat = (e: HpEvent, side: Sides) => e.k === 'd' && e.by !== null && e.by !== e.to && side.get(e.by) !== side.get(e.to);
 
-export function findFights(log: ParsedLog, side: Sides, gap = 10): Fight[] {
+/** picked: the boss the user chose, by the one that would be taken without a choice. It counts only in fights where it was hit. */
+export function findFights(log: ParsedLog, side: Sides, gap = 10, picked: Record<Id, Id> = {}): Fight[] {
   if (!log.hasSeconds) gap = 120; // only minutes are known, so hits in two minutes in a row belong together
   const { events, starts } = log, groups: { epoch: number; hits: number[] }[] = [];
   events.forEach((e, i) => {
@@ -72,10 +75,11 @@ export function findFights(log: ParsedLog, side: Sides, gap = 10): Fight[] {
       damage += e.n; a = Math.min(a, e.t); z = Math.max(z, e.t);
     }
     const first = g.epoch > 0 && groups[j - 1]?.epoch !== g.epoch ? starts[g.epoch - 1].boss : null;
-    const top = [...taken].sort((x, y) => y[1] - x[1])[0]?.[0];
+    const foes = [...taken].map(([id, n]) => ({ id, n })).sort((x, y) => y.n - x.n);
     const hitter = events[from], foe = side.get(hitter.by!) === 'creature' ? hitter.by! : hitter.to;
+    const auto = first !== null && taken.has(first) ? first : foes[0]?.id ?? foe, own = Object.hasOwn(picked, auto) ? picked[auto] : auto;
     return {
-      boss: first !== null && taken.has(first) ? first : top ?? foe,
+      boss: taken.has(own) ? own : auto, auto, foes,
       from, to, start: events[from].t, end, damage, secs: damage ? z - a + 1 : end - events[from].t + 1,
     };
   });

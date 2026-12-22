@@ -11,9 +11,9 @@ import * as past from './history';
 import { openCard } from './card';
 import { discordText, summarise, type Section, type Shot } from './share';
 import { assignSpells, bySpell, castsFor, parseChat, spellIcon, spellName, type Cast } from './spells';
-import { longestGap, rotation, teamSeconds, type Rotation } from './rotation';
+import { longestGap, rotation, teamSeconds, type Rotation, type Said } from './rotation';
 import { earlier, lines, perSecond, sameBoss, totals, change, type Measure, type Opened } from './compare';
-import { drawTimeline, placeTip } from './timeline';
+import { drawTimeline, placeTip, R, ticks } from './timeline';
 
 const blank = document.documentElement.cloneNode(true) as HTMLElement; // the empty page, for "save"
 const $ = <T extends HTMLElement>(q: string) => document.querySelector<T>(q)!;
@@ -54,7 +54,7 @@ const barData = new WeakMap<Element, { row: Row; metric: Metric }>();
 /* ---------- loading ---------- */
 function analyse(d: Data) {
   d.side = classify(d.log, Object.entries(set.sides));
-  d.fights = findFights(d.log, d.side, set.gap);
+  d.fights = findFights(d.log, d.side, set.gap, set.bosses);
   d.players = playersByActivity(d.log, d.side);
   d.alias = aliases(d.players);
   d.both = twoSided(d.log, d.side);
@@ -62,7 +62,7 @@ function analyse(d: Data) {
   d.cmp.fight = null;
   if (d.cmp.other) d.cmp.other = { raw: d.cmp.other.raw, ...open(d.cmp.other.log) };
 }
-const open = (log: ParsedLog): Opened => { const side = classify(log, Object.entries(set.sides)); return { log, side, fights: findFights(log, side, set.gap) }; };
+const open = (log: ParsedLog): Opened => { const side = classify(log, Object.entries(set.sides)); return { log, side, fights: findFights(log, side, set.gap, set.bosses) }; };
 /** Returns an error message, or '' when the log is on screen. */
 function load(text: string, excluded: Id[] = [], casts: Cast[] = []): string {
   const log = parseLog(text);
@@ -99,6 +99,16 @@ function reanalyse(d: Data) {
   analyse(d);
   pickFight(d, at === undefined ? -1 : Math.max(d.fights.findIndex(f => f.start <= at && f.end >= at), -1));
   if (at !== undefined && d.sel.fight < 0) pickFight(d, latestFight(d.fights));
+}
+
+/** The user says who the boss was. Remembered for every fight in which the tool would take the same wrong one. */
+function pickBoss(d: Data, id: Id) {
+  const { auto } = d.fights[d.sel.fight], fight = d.cmp.fight, { [auto]: _, ...rest } = set.bosses ?? {};
+  set.bosses = id === auto ? rest : { ...rest, [auto]: id };
+  save();
+  analyse(d);
+  d.cmp.fight = fight;
+  render();
 }
 
 /* ---------- names and colours ---------- */
@@ -253,7 +263,7 @@ async function showDemo() {
 function render(focus?: string) {
   const d = data!;
   focus ??= (document.activeElement as HTMLElement | null)?.dataset?.f;
-  const scroll = [...document.querySelectorAll('.body')].map(b => b.scrollTop), along = $('.rot')?.scrollLeft ?? 0, ctx = context(d);
+  const scroll = [...document.querySelectorAll('.body')].map(b => b.scrollTop), ctx = context(d);
   const ev = select(d.log, d.fights, d.sel);
   const fight = d.fights[d.sel.fight];
   view = { ev, secs: seconds(d.fights, d.sel), tallies: [tally(ev, d.wins[0].metric, ctx), tally(ev, d.wins[1].metric, ctx)], boss: fight ? bossHp(d.log, fight) : null };
@@ -261,8 +271,7 @@ function render(focus?: string) {
   app.className = `tab${d.tab}`;
   app.replaceChildren(header(d), ...(demo ? [demoBar()] : []), views(d), h('main', { class: 'wins' }, ...(d.tab === STEAL_TAB ? stealWins(d) : d.tab === SPELL_TAB ? spellWins(d) : d.tab === COMPARE_TAB ? compareWins(d) : [win(d, 0), win(d, 1)])), timeline(d), tabs(d), footer(d));
   document.querySelectorAll('.body').forEach((b, i) => { b.scrollTop = focus === `${i}worst-open` ? b.scrollHeight : scroll[i] ?? 0; });
-  const rot = $('.rot');
-  if (rot) rot.scrollLeft = along;
+  paintRotation(d);
   paintTimeline(d);
   focus = focus?.replace('worst-open', 'back');
   if (focus) document.querySelector<HTMLElement>(`[data-f="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
@@ -273,12 +282,15 @@ const demoBar = () => h('div', { class: 'demo' },
   h('button', { class: 'btn main', 'data-f': 'own', onclick: () => start() }, 'Use your own log'));
 
 function header(d: Data) {
-  const label = (f: Fight) => `${name(f.boss)} · ${clock(f.start).slice(0, 5)}${d.log.hasSeconds ? ` · ${span(f.secs)}` : ''} · ${short(f.damage)}`;
+  const label = (f: Fight) => `${name(f.boss)} · ${clock(f.start).slice(0, 5)}${d.log.hasSeconds ? ` · ${span(f.secs)}` : ''} · ${short(f.damage)}`, now = d.fights[d.sel.fight];
   return h('header', {},
     homeLink(), h('strong', { class: 'logo' }, 'tibialogs'),
     h('select', { class: 'fight', 'aria-label': 'Fight', 'data-f': 'fight', onchange: (e: Event) => { pickFight(d, +(e.target as HTMLSelectElement).value); render(); } },
       ...d.fights.map((f, i) => h('option', { value: i, selected: i === d.sel.fight }, label(f))).reverse(),
       h('option', { value: -1, selected: d.sel.fight === -1 }, `Whole log · ${plural(d.fights.length, 'fight')}`)),
+    now && now.foes.length > 1 && h('label', { class: 'bosspick', title: 'Without your choice it is the creature from the start line of the fight, or the one that took the most damage' }, 'Boss ',
+      h('select', { 'data-f': 'boss', onchange: (e: Event) => pickBoss(d, (e.target as HTMLSelectElement).value) },
+        ...now.foes.map(x => h('option', { value: x.id, selected: x.id === now.boss }, `${name(x.id)} · ${short(x.n)}`)))),
     h('span', { class: 'grow' }),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', 'data-f': 'hide', checked: set.hidden, onchange: (e: Event) => { set.hidden = (e.target as HTMLInputElement).checked; save(); render(); } }), 'Hide names'),
     h('button', { class: 'btn', 'data-f': 'copy', onclick: () => void copy('[data-f=copy]', report(d)) }, 'Copy results'),
@@ -535,7 +547,7 @@ function spellWins(d: Data): Node[] {
 }
 
 /* ---------- rotation ---------- */
-const PX = 14, LONGEST = 1200; // pixels per second; seconds that one strip shows
+const LONGEST = 1200; // seconds; in a longer selection the casts would be a blur
 /** Everyone with casts in the selected range, or null when it is too long to draw. */
 function rotations(d: Data): (Rotation & { id: Id })[] | null {
   const [lo, hi] = bounds(d);
@@ -552,30 +564,88 @@ function paceText(r: Rotation): string {
   ].filter(Boolean).join(' · ');
 }
 function rotationWin(d: Data): Node {
-  const all = rotations(d), [lo, hi] = bounds(d), width = (hi - lo) * PX + 28, x = (t: number) => (t - lo) * PX;
+  const all = rotations(d), { who } = spellData(d), mine = all?.find(r => r.id === who);
+  const body = !all ? h('p', { class: 'none' }, `Pick a fight or a range of up to ${LONGEST / 60} minutes to see the casts one by one.`)
+    : !all.length ? h('p', { class: 'none' }, 'No casts in the selected range.')
+    : h('div', { class: 'rot' });
+  return h('section', { class: 'win rotation', 'aria-label': 'Rotation' },
+    h('div', { class: 'title' }, h('strong', {}, 'Rotation'), mine && h('span', {}, h('b', { style: `color:${color(mine.id)}` }, name(mine.id)), ` ${paceText(mine)}`),
+      h('span', { class: 'grow' }), d.sel.range && h('button', { class: 'btn', 'data-f': 'rotfull', onclick: () => { d.sel.range = null; render('rotfull'); } }, d.sel.fight < 0 ? 'Whole log' : 'Whole fight')),
+    h('div', { class: 'body' }, body,
+      !!all?.length && h('p', { class: 'dim pad' }, `Drag across it to zoom in${all.length > 1 ? ', click a player to see their spells' : ''}. Stripes: 4 s or more without an attack spell, not counting time when most of the team was not hitting. Runes, healing and support spells are not shown, and casts out of your screen are not in the chat, so a gap is not always a pause.`)));
+}
+/** Room for the names left of the rotation and of the chart under it, so that both share one time axis. */
+const gutter = (width: number) => (width < 560 ? 84 : 190);
+let pointChart: (t: number | null) => void = () => {};
+function pointRotation(t: number | null) {
+  const line = $('.rot .now'), [lo, hi] = bounds(data!);
+  if (!line) return;
+  line.hidden = t === null;
+  if (t !== null) line.style.left = `${((t - lo) / (hi - lo + 1)) * 100}%`;
+}
+/** One time axis for the whole selection: a row for each spell of the chosen player, then a row for each player. */
+function paintRotation(d: Data) {
+  const box = $('.rot'), all = box && rotations(d);
+  if (!all) return;
+  const [lo, hi] = bounds(d), len = hi - lo + 1, width = box.clientWidth || 1200, left = gutter(width), perSec = (width - left - R) / len;
+  const at = (t: number) => `${(((t - lo) / len) * 100).toFixed(3)}%`;
   const tipped = <T extends HTMLElement>(el: T, make: () => Node[]) => { tips.set(el, make); return el; };
   const line = (text: string, dim = false) => h('div', { class: dim ? 'dim' : undefined }, text);
-  const body = !all ? [h('p', { class: 'none' }, `Pick a fight or a range of up to ${LONGEST / 60} minutes to see the casts one by one.`)]
-    : !all.length ? [h('p', { class: 'none' }, 'No casts in the selected range.')]
-    : [h('div', { class: 'rot', tabindex: 0, role: 'group', 'data-f': 'rot', 'aria-label': 'Attack spells over time, scrolls sideways' },
-        h('div', { class: 'ticks', style: `width:${width}px`, 'aria-hidden': 'true' },
-          ...Array.from({ length: Math.floor(hi / 10) - Math.ceil(lo / 10) + 1 }, (_, i) => (Math.ceil(lo / 10) + i) * 10).map(t => h('span', { style: `left:${x(t)}px` }, clock(t)))),
-        ...all.map(r => h('div', { class: 'lane', style: `width:${width}px` },
-          h('p', { class: 'pace' }, h('b', { style: `color:${color(r.id)}` }, name(r.id)), ` ${paceText(r)}`),
-          h('div', { class: 'track', role: 'img', 'aria-label': `${name(r.id)}: ${paceText(r)}` },
-            ...r.gaps.map(g => tipped(h('span', { class: 'gap', style: `left:${x(g.from) + 26}px;width:${(g.to - g.from) * PX - 28}px` }, `${g.secs} s`), () => [
-              h('b', {}, `No attack spell for ${g.secs} s`), line(`${clock(g.from)}–${clock(g.to)}`, true),
-              ...(g.secs < g.to - g.from ? [line('Without the time when most of the team was not hitting', true)] : []),
-              ...(g.hits ? [line(`${plural(g.hits, 'hit')} without a spell: ${fmt(g.n)}`)] : []),
-            ])),
-            ...r.said.map(c => {
-              const icon = spellIcon(c.words), at = `left:${x(c.t)}px`, cls = `cast${c.hits ? '' : ' missed'}`;
-              return tipped(icon ? h('img', { src: icon, alt: '', width: 24, height: 24, class: cls, style: at, draggable: 'false' }) : h('i', { class: `${cls} noicon`, style: at }), () => [
-                h('b', {}, spellName(c.words)), line(clock(c.t), true), line(c.hits ? `${fmt(c.n)} damage, ${plural(c.hits, 'hit')}` : 'No hit matched'),
-              ]);
-            }))))),
-      h('p', { class: 'dim pad' }, 'A gap is 4 s or more without an attack spell. Time when most of the team was not hitting is not counted. Runes, healing and support spells are not shown, and casts out of your screen are not in the chat, so a gap is not always a pause.')];
-  return h('section', { class: 'win rotation', 'aria-label': 'Rotation' }, h('div', { class: 'title' }, h('strong', {}, 'Rotation')), h('div', { class: 'body' }, ...body));
+  const about = (c: Said) => () => [h('b', {}, spellName(c.words)), line(clock(c.t), true), line(c.hits ? `${fmt(c.n)} damage, ${plural(c.hits, 'hit')}` : 'No hit matched')];
+  const mark = (c: Said, tint: string, secs: number) => tipped(h('i', { class: `cast${c.hits ? '' : ' missed'}`, style: `left:${at(c.t)};width:${Math.max(2, perSec * secs - 1).toFixed(1)}px;background:${tint}` }), about(c));
+
+  const { who, list } = spellData(d), mine = all.find(r => r.id === who);
+  const order = bySpell(list, d.spell).rows.map(r => r.words); // the same order and colours as the chart
+  for (const c of mine?.said ?? []) if (!order.includes(c.words)) order.push(c.words);
+  const spells = !mine ? [] : order.flatMap((words, k) => {
+    const said = mine.said.filter(c => c.words === words);
+    if (words === null || !said.length) return [];
+    const icon = spellIcon(words), tint = spellColor(words, k);
+    const steps = said.slice(1).map((c, i) => c.t - said[i].t).sort((a, b) => a - b), room = (steps[Math.floor(steps.length / 10)] ?? len) * perSec;
+    const size = icon ? [22, 14].find(x => x <= room + 1) : undefined; // icons when they fit side by side, else marks
+    return [h('div', { class: 'lane spell' },
+      h('span', { class: 'lab', style: `border-color:${tint}`, title: spellName(words) }, icon && h('img', { src: icon, alt: '', width: 18, height: 18 }), h('span', {}, spellName(words))),
+      h('div', { class: 'track', role: 'img', 'aria-label': `${spellName(words)}: ${plural(said.length, 'cast')}, ${said.slice(0, 40).map(c => clock(c.t)).join(', ')}` },
+        ...said.map(c => size
+          ? tipped(h('img', { src: icon!, alt: '', width: size, height: size, class: `cast icon${c.hits ? '' : ' missed'}`, style: `left:${at(c.t + 0.5)}`, draggable: 'false' }), about(c))
+          : mark(c, tint, 1))))];
+  });
+  const gaps = (mine?.gaps ?? []).map(g => tipped(h('span', { class: 'gap', style: `left:${at(g.from + 1)};width:${(((g.to - g.from - 1) / len) * 100).toFixed(3)}%` }, (g.to - g.from - 1) * perSec > 26 ? `${g.secs} s` : ''), () => [
+    h('b', {}, `No attack spell for ${g.secs} s`), line(`${clock(g.from)}–${clock(g.to)}`, true),
+    ...(g.secs < g.to - g.from ? [line('Without the time when most of the team was not hitting', true)] : []),
+    ...(g.hits ? [line(`${plural(g.hits, 'hit')} without a spell: ${fmt(g.n)}`)] : []),
+  ]));
+  const team = all.length < 2 ? [] : all.map(r => h('div', { class: 'lane', 'data-who': r.id },
+    h('button', { class: 'lab', 'aria-pressed': String(r.id === who), 'data-f': `rot${r.id}`, title: paceText(r), style: `border-color:${color(r.id)}`, onclick: () => { d.spellWho = r.id; render(); } }, h('span', {}, name(r.id))),
+    h('div', { class: 'track', role: 'img', 'aria-label': `${name(r.id)}: ${paceText(r)}` }, ...r.said.map(c => mark(c, color(r.id), 2)))));
+  const axis = ticks(lo, hi, perSec), band = h('span', { class: 'band', hidden: true }), over = h('div', { class: 'over', 'aria-hidden': 'true' }, ...axis.map(t => h('span', { class: 'line', style: `left:${at(t)}` })), band, h('span', { class: 'now', hidden: true }));
+  box.style.setProperty('--left', `${left}px`);
+  box.replaceChildren(over,
+    h('div', { class: 'ticks', 'aria-hidden': 'true' }, ...axis.filter(t => (t - lo) * perSec < width - left - R - 50).map(t => h('span', { style: `left:${at(t)}` }, clock(t)))),
+    h('div', { class: 'spells' }, h('div', { class: 'gaps' }, ...gaps), ...spells),
+    ...(team.length ? [h('div', { class: 'team' }, ...team)] : []));
+
+  // Drag to zoom, as on the chart; a click on a player's row picks that player.
+  let from: number | null = null;
+  const time = (e: PointerEvent) => Math.max(lo, Math.min(hi, lo + Math.floor((e.clientX - box.getBoundingClientRect().left - left) / perSec)));
+  const stop = () => { from = null; band.hidden = true; pointRotation(null); pointChart(null); };
+  box.onpointerdown = e => { if (!e.button && !(e.target as Element).closest('.lab')) from = time(e); };
+  box.onpointermove = e => {
+    const t = time(e);
+    pointRotation(t); pointChart(t);
+    if (from === null || from === t) { band.hidden = true; return; }
+    if (!box.hasPointerCapture(e.pointerId)) box.setPointerCapture(e.pointerId);
+    band.hidden = false; band.style.left = at(Math.min(from, t)); band.style.width = `${((Math.abs(t - from) + 1) / len) * 100}%`;
+  };
+  box.onpointerup = e => {
+    const f = from, t = time(e), row = (e.target as Element).closest<HTMLElement>('[data-who]');
+    if (f === null) return;
+    stop();
+    if (f !== t) { d.sel.range = [Math.min(f, t), Math.max(f, t)]; render(''); }
+    else if (row) { d.spellWho = row.dataset.who!; render(''); }
+  };
+  box.onpointercancel = stop;
+  box.onpointerleave = () => { if (from === null) stop(); };
 }
 
 /* ---------- compare ---------- */
@@ -710,6 +780,7 @@ function timeline(d: Data) {
 }
 function paintTimeline(d: Data) {
   const box = $('.chart');
+  pointChart = () => {};
   if (!view.ev.length || !box.clientWidth) return box.replaceChildren();
   const [lo, hi] = bounds(d), hits = new Map<Id | null, { t: number; n: number }[]>();
   const hp = d.hpWho ? missingHp(d.log, d.hpWho) : [], hpName = d.hpWho ? name(d.hpWho) : '';
@@ -721,7 +792,9 @@ function paintTimeline(d: Data) {
       name: r.words === null ? 'No spell matched' : spellName(r.words), color: spellColor(r.words, k),
       events: list.filter(e => (d.spell.get(e)?.words ?? null) === r.words),
     }));
-    return drawTimeline(box, { lo, hi, unit: 'DPS', fine: true, layers, hp, hpName, boss }, select);
+    const left = $('.rot') ? gutter(box.clientWidth) : undefined;
+    pointChart = drawTimeline(box, { lo, hi, unit: 'DPS', fine: true, layers, hp, hpName, boss, left, onHover: pointRotation }, select);
+    return;
   }
   const metric = d.tab === STEAL_TAB ? 'steal' : d.chart;
   const t = tally(metric === 'steal' ? stealData(d).ev : view.ev, metric, context(d), (id, e) => { const a = hits.get(id); if (a) a.push(e); else hits.set(id, [e]); });
@@ -884,7 +957,7 @@ function standalone(d: Data): string {
   const keep = <T>(rows: Iterable<[Id, T]>) => Object.fromEntries([...rows].filter(([id]) => d.log.names.has(id)).map(([id, v]) => [rename(id), v]));
   const content: Preload = {
     log: set.hidden ? anonymiseLog(d.raw, d.alias) : d.raw,
-    settings: { owner: set.hidden ? '' : set.owner, roles: keep(Object.entries(set.roles)), sides: keep(d.side), hidden: set.hidden, gap: set.gap, remember: false },
+    settings: { owner: set.hidden ? '' : set.owner, roles: keep(Object.entries(set.roles)), sides: keep(d.side), bosses: Object.fromEntries(d.fights.filter(f => f.boss !== f.auto).map(f => [f.auto, f.boss])), hidden: set.hidden, gap: set.gap, remember: false },
     excluded: [...d.excluded],
     casts: d.casts.flatMap(c => { const by = c.by === YOU || !set.hidden ? c.by : d.alias.get(c.by)?.toLowerCase(); return by ? [{ ...c, by }] : []; }),
   };
@@ -921,7 +994,7 @@ document.addEventListener('paste', e => { // in the demo, pasting anywhere opens
   if (error) start(error);
 });
 let width = innerWidth;
-addEventListener('resize', () => { if (data && innerWidth !== width) { width = innerWidth; paintTimeline(data); } });
+addEventListener('resize', () => { if (data && innerWidth !== width) { width = innerWidth; paintRotation(data); paintTimeline(data); } });
 
 if (preload) {
   persist = false; // names and roles from someone else's file do not belong in this browser's settings

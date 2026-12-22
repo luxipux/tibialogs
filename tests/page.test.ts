@@ -142,3 +142,34 @@ describe('Copy for Discord', () => {
     ctx.mockRestore();
   });
 });
+
+describe('boss and rotation', () => {
+  const show = (log: string, chat = '') => { $<HTMLTextAreaElement>('#log').value = log; $<HTMLTextAreaElement>('#chat').value = chat; button('Show results').click(); };
+  const boss = () => $<HTMLSelectElement>('[data-f=boss]');
+  const pick = (value: string) => { boss().value = value; boss().dispatchEvent(new Event('change')); };
+  const TWO = `${LOG}\n20:00:06 A shell loses 50 hitpoints due to your attack.`;
+
+  it('lets the user choose the boss and remembers it for the next log', () => {
+    show(TWO);
+    expect([...boss().options].map(o => o.textContent)).toEqual([expect.stringMatching(/dragon · 300/i), expect.stringMatching(/shell · 50/i)]);
+    pick('shell');
+    expect($('.fight').textContent).toMatch(/shell/i);
+    $('[data-f="0tboss"]').click();
+    expect($('.win .sum').textContent).toMatch(/^50/);
+    button('Another log').click();
+    show(TWO);
+    expect(boss().value).toBe('shell');
+    pick('dragon');
+    expect(JSON.parse(localStorage.getItem('who-hit-what')!).bosses).toEqual({});
+  });
+  it('has no choice with one creature', () => { show(LOG); expect(boss()).toBeNull(); });
+  it('draws a row for each spell, and picks a player from the team rows', async () => {
+    show(`${LOG}\n20:00:07 A dragon loses 10 hitpoints due to an attack by Testowa Osoba.`, `${CHAT}\n20:00:07 Testowa Osoba [300]: exori gran\n20:00:09 Testowa Osoba [300]: exori gran`);
+    await vi.waitFor(() => expect($('.rot')).toBeTruthy());
+    expect(document.querySelectorAll('.lane.spell')).toHaveLength(1);
+    expect(document.querySelectorAll('.lane.spell .cast')).toHaveLength(3);
+    expect(document.querySelectorAll('.team .lane')).toHaveLength(2);
+    $('[data-f="rottestowa osoba"]').click();
+    expect($('.rotation .title').textContent).toContain('Testowa Osoba');
+  });
+});

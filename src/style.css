@@ -100,12 +100,19 @@ h3 { font-size: 12px; font-weight: 600; color: var(--dim); margin: 10px 8px 3px;
 
 /* rotation */
 .win.rotation, .demo ~ .wins .win.rotation { grid-column: 1 / -1; height: auto; min-height: 0; }
-.rot { overflow-x: auto; position: relative; padding-bottom: 6px; }
-.ticks { position: relative; height: 18px; } .ticks span { position: absolute; padding-left: 3px; border-left: 1px solid var(--line); color: var(--dim); font-size: 11px; }
-.pace { position: sticky; left: 0; width: max-content; max-width: min(100vw - 40px, 1230px); margin: 4px 0 2px; padding: 0 6px; }
-.track { position: relative; height: 28px; background: #202428; }
-.cast, .gap { position: absolute; top: 2px; height: 24px; } .cast.missed { opacity: .4; }
-.gap { border-radius: 3px; background: repeating-linear-gradient(135deg, #33383d 0 4px, transparent 4px 8px); font-size: 11px; line-height: 24px; text-align: center; overflow: hidden; text-shadow: 0 0 3px #000, 0 0 3px #000; }
+.win.rotation .body { overflow: visible; padding: 0; } .win.rotation .title { min-height: 34px; }
+.rot { position: relative; touch-action: pan-y; user-select: none; -webkit-user-select: none; cursor: crosshair; }
+.over, .gaps { position: absolute; inset: 0 10px 0 var(--left); } .over { pointer-events: none; } .over span { position: absolute; top: 0; bottom: 0; }
+.over .line { border-left: 1px solid #2b3034; } .over .now { border-left: 1px solid #fff9; z-index: 2; } .over .band { background: var(--focus); opacity: .25; z-index: 2; }
+.ticks { position: relative; height: 18px; margin: 0 10px 0 var(--left); } .ticks span { position: absolute; padding-left: 4px; color: var(--dim); font-size: 11px; }
+.spells, .team { position: relative; } .team { margin-top: 6px; padding: 5px 0; border-top: 1px solid var(--line); }
+.lane { display: flex; position: relative; height: 18px; margin-bottom: 1px; pointer-events: none; } .lane.spell { height: 26px; } .team .lane { pointer-events: auto; }
+.lab { display: flex; align-items: center; gap: 6px; flex: 0 0 calc(var(--left) - 6px); min-width: 0; margin-right: 6px; padding: 0 4px 0 6px; border: 0; border-left: 3px solid; background: none; color: var(--text); font-size: 12px; text-align: left; pointer-events: auto; }
+.lab span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } button.lab { cursor: pointer; } button.lab:hover, button.lab[aria-pressed=true] { background: var(--raise); } button.lab[aria-pressed=true] { font-weight: 600; }
+.track { position: relative; flex: 1; margin-right: 10px; border-bottom: 1px solid #2b303488; }
+.cast { position: absolute; top: 3px; bottom: 3px; border-radius: 1px; pointer-events: auto; } .cast.icon { top: 50%; bottom: auto; transform: translate(-50%, -50%); border-radius: 2px; } .cast.missed { opacity: .4; }
+.gap { position: absolute; top: 0; bottom: 0; display: flex; align-items: center; justify-content: center; background: repeating-linear-gradient(135deg, #30353a 0 4px, transparent 4px 8px); font-size: 11px; text-shadow: 0 0 3px #000, 0 0 3px #000; }
+.bosspick { display: flex; align-items: center; gap: 5px; } .bosspick select { max-width: 160px; }
 
 /* compare */
 .pick { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 6px 8px; } .pick select { max-width: 100%; }
@@ -127,7 +134,7 @@ footer input { color: var(--text); } footer input[type=number] { width: 52px; } 
 
 @media (max-width: 760px) {
   #app { padding: 6px 6px 64px; }
-  header .grow { display: none; } .logo { flex: 1; } .fight { width: 100%; max-width: none; order: 1; } header .btn, header .check { order: 2; } header [data-f=new] { order: 0; } .home { width: 100%; }
+  header .grow { display: none; } .logo { flex: 1; } .fight { width: 100%; max-width: none; order: 1; } .bosspick { width: 100%; order: 1; } .bosspick select { flex: 1; min-width: 0; max-width: none; } header .btn, header .check { order: 2; } header [data-f=new] { order: 0; } .home { width: 100%; }
   .btn, .link, select, .check, .seg button, input:not([type=checkbox]) { min-height: 34px; } .back { padding: 4px 14px 8px; }
   .wins { display: block; } .win, .demo ~ .wins .win { height: auto; min-height: 55vh; } .body { overflow: visible; }
   .bar { height: 34px; }

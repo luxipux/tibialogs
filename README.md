@@ -12,10 +12,11 @@ Damage and healing meter for Tibia Server Logs. Runs in your browser and uploads
 - Ranks damage done, healing done, damage taken and more, for everyone, the boss only, or the rest.
 - Draws a timeline. Drag across it to count only that part.
 - Shows a player's worst moment: the ten seconds before their lowest point.
+- Takes the creature that lost the most hitpoints as the boss, and lets you choose another one next to the fight. The choice is remembered for the next logs.
 - Estimates the boss's hitpoints (damage it took minus what it healed) and draws them falling over the fight. The number is a lower bound.
 - Keeps your last 10 logs in this browser, so you can open them again.
 - **Lifesteal healing** tab: which hits healed the boss, and what share of each hit came back.
-- **Damage by spell** tab, if you add the Local Chat from the same time: how much each attack spell did, with its icon. Under it, **Rotation** shows every cast on a time strip, casts a minute and the longest gaps.
+- **Damage by spell** tab, if you add the Local Chat from the same time: how much each attack spell did, with its icon. Under it, **Rotation** is a timeline of the whole fight on the same time axis as the DPS chart: a row for each spell of the chosen player and a row for each player. Drag to zoom in.
 - **Compare** tab: two fights side by side, from the same log or from one of your last logs, with the change for the whole team and for each player.
 - "Copy for Discord" copies the view on screen (the two open windows, Lifesteal, Damage by spell or Compare) as a short table that stays aligned in a message. "Image card" makes a picture of the same view; names are hidden until you tick "Show player names".
 - "Hide names" replaces player names, for screenshots and shared files.
