@@ -40,6 +40,7 @@ const MANA = /^You gained [\d,]+ mana\.?$/;
 const POTION = /^Using one of ([\d,]+) (.+?)\.\.\.$/;
 const START = /^Your fight against (.+?) begins now\b/;
 const XP = /^(.+?) gained [\d,]+ experience points?\.?$/;
+const SAVED = /^\s*Channel Server Log saved \w{3} (\w{3} \d{1,2}) \d\d:\d\d:\d\d (\d{4})\s*$/; // see saves.ts
 const OTHER = /^.+ was triggered\.$/;
 
 /** A creature heals itself with the damage of its own hit. The log marks these lines with (lifesteal). */
@@ -68,6 +69,7 @@ export function parseLog(text: string, onLine?: (line: string, known: boolean) =
   const tagsOf = (s: string | undefined) => (s ? s.split(/,\s*/).filter(Boolean) : []);
 
   let day = 0, prev = -1, t = 0;
+  let savedOn = '', seam = false, newDay = false; // seam: the next line starts another save
   // The last hit, for spotting life leech. One mana line may stand between the hit and the heal.
   interface Hit { by: Id; t: number; gap: number; e: HpEvent }
   let hit = null as Hit | null;
@@ -80,6 +82,16 @@ export function parseLog(text: string, onLine?: (line: string, known: boolean) =
 
   for (const raw of rows) {
     log.lines++;
+    const saved = raw.match(SAVED);
+    if (saved) {
+      const date = saved[1] + saved[2];
+      seam = true;
+      newDay ||= savedOn !== '' && savedOn !== date;
+      savedOn = date;
+      hit = null;
+      onLine?.(raw, true);
+      continue;
+    }
     if (!begun) {
       begun = stampShape(raw) === usual;
       if (!begun) {
@@ -92,7 +104,8 @@ export function parseLog(text: string, onLine?: (line: string, known: boolean) =
     if (p[1] !== undefined) {
       const c = +p[1] * 3600 + +p[2] * 60 + (+p[3] || 0);
       if (p[3] === undefined) log.hasSeconds = false;
-      if (prev >= 0 && c < prev - 43200) day++;
+      if (prev >= 0 && (c < prev - 43200 || (seam && (newDay || c < prev)))) day++;
+      seam = newDay = false;
       prev = c;
       t = c + day * 86400;
     } else if (prev < 0) log.hasSeconds = false;

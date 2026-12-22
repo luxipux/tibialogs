@@ -5,6 +5,7 @@ import {
   aliases, bossHp, classify, findFights, latestFight, missingHp, playersByActivity, potionsUsed, seconds, select, stealRate, steals, tally, twoSided, worstMoment,
   type BossHp, type Context, type Fight, type Indexed, type Metric, type Row, type Selection, type Sides, type Tally, type Target,
 } from './model';
+import { mergeSaves } from './saves';
 import { decode, isSteal, parseLog, YOU, type HpEvent, type Id, type ParsedLog } from './parser';
 import { loadSettings, ROLE_COLOR, ROLES, saveSettings, type Preload, type Role, type Settings } from './settings';
 import * as past from './history';
@@ -178,7 +179,7 @@ function pickFile() {
 
 /** A log the visitor gave us (not the demo, not a saved file): show it and keep it in the history. Returns an error message, or ''. */
 function openLog(text: string, chat = ''): string {
-  const error = load(text);
+  const error = load(mergeSaves(text));
   const d = data;
   if (error || !d) return error;
   if (chat.trim()) showChat(d, chat);
@@ -195,7 +196,7 @@ function keep(d: Data, casts?: Cast[]) {
 /** Matches a pasted chat to the open log. Returns an error message, or ''. */
 function addChat(d: Data, text: string): string {
   if (!d.log.hasSeconds) return 'This log has no seconds in its timestamps, so casts cannot be matched to hits.';
-  const chat = parseChat(text);
+  const chat = parseChat(mergeSaves(text));
   if (!chat.length) return 'No attack spells found. Paste the Local Chat with its timestamps, seconds included.';
   const { casts, owner } = castsFor(d.log, chat, set.owner);
   const spell = assignSpells(d.log.events, casts);

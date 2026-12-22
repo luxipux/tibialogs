@@ -31,6 +31,7 @@ There is no server. The log is read in the browser and is never uploaded. From a
 - Damage and healing lines become events with a target, a source, an amount and tags.
 - A heal tagged `(lifesteal)` belongs to the damage line right above it, if both are about the same creature in the same second.
 - Lifesteal differs between bosses, often 50 to 100%, so the tool measures the share and does not assume one.
+- "Save Window" in the client adds the whole channel to the same file each time. The tool lines the saves up and counts every message once. Two equal lines inside one save are two real hits, so both count.
 - Missing hitpoints are an estimate: the tool assumes full health when the log starts.
 - Boss hitpoints are a lower bound: hits outside your log are not in it, and the end of the fight counts as the boss's death, so the real number is higher if it lived. A heal back to full between phases is taken into account.
 - Lines with hitpoints that it cannot read are counted at the bottom of the page.
@@ -53,6 +54,7 @@ npm run build   # one file: dist/index.html
 | Path | What is in it |
 | --- | --- |
 | `src/parser.ts` | text to events |
+| `src/saves.ts` | joins several saves of one channel without repeats |
 | `src/model.ts` | fights, rankings, lifesteal, worst moment |
 | `src/main.ts`, `src/timeline.ts` | the page and the chart |
 | `src/anon.ts` | the log without player names |
