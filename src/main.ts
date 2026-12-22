@@ -8,7 +8,11 @@ import {
 import { decode, isSteal, parseLog, YOU, type HpEvent, type Id, type ParsedLog } from './parser';
 import { loadSettings, ROLE_COLOR, ROLES, saveSettings, type Preload, type Role, type Settings } from './settings';
 import * as past from './history';
+import { openCard } from './card';
+import { discordText, summarise } from './share';
 import { assignSpells, bySpell, castsFor, parseChat, spellIcon, spellName, type Cast } from './spells';
+import { longestGap, rotation, teamSeconds, type Rotation } from './rotation';
+import { earlier, lines, perSecond, sameBoss, totals, change, type Measure, type Opened } from './compare';
 import { drawTimeline, placeTip } from './timeline';
 
 const blank = document.documentElement.cloneNode(true) as HTMLElement; // the empty page, for "save"
@@ -26,7 +30,7 @@ const METRICS: Record<Metric, { name: string; unit: string; parts: string; none:
   cheal: { name: 'Creatures: healing done', unit: 'HPS', parts: 'Targets', none: 'Unknown source' },
   steal: { name: 'Lifesteal healing', unit: 'HPS', parts: 'Healed', none: 'Unknown hit' },
 };
-const STEAL_TAB = 3, SPELL_TAB = 4;
+const STEAL_TAB = 3, SPELL_TAB = 4, COMPARE_TAB = 5;
 const PALETTE = ['#4a90e2', '#e8743b', '#19a88b', '#e0559a', '#a58bf0', '#b8b23a', '#5fc3e4', '#e58a8a', '#7fbf5a', '#c77bd8'];
 const GREY = '#70767b', CREATURE = '#9a5f4a';
 
@@ -38,9 +42,13 @@ interface Data {
   thief: Id | null; // lifesteal view: only this creature
   casts: Cast[]; spell: Map<HpEvent, Cast>; // from the Local Chat; empty without one
   spellWho: Id | null; chatError: string;
+  cmp: Compare;
 }
+/** The other fight. log '': a fight of the open log, else the history entry `log`. fight null: the usual choice, -1: none. */
+interface Compare { log: string; other: (Opened & { raw: string }) | null; fight: number | null; measure: Measure; items: past.HistoryItem[] | null }
 let set: Settings = loadSettings(), persist = true, demo = false, data: Data | null = null;
 let view: { ev: Indexed[]; secs: number; tallies: [Tally, Tally]; boss: BossHp | null };
+const tips = new WeakMap<Element, () => Node[]>(); // what the tooltip says about a cast or a gap
 const barData = new WeakMap<Element, { row: Row; metric: Metric }>();
 
 /* ---------- loading ---------- */
@@ -51,7 +59,10 @@ function analyse(d: Data) {
   d.alias = aliases(d.players);
   d.both = twoSided(d.log, d.side);
   d.spell = assignSpells(d.log.events, d.casts);
+  d.cmp.fight = null;
+  if (d.cmp.other) d.cmp.other = { raw: d.cmp.other.raw, ...open(d.cmp.other.log) };
 }
+const open = (log: ParsedLog): Opened => { const side = classify(log, Object.entries(set.sides)); return { log, side, fights: findFights(log, side, set.gap) }; };
 /** Returns an error message, or '' when the log is on screen. */
 function load(text: string, excluded: Id[] = [], casts: Cast[] = []): string {
   const log = parseLog(text);
@@ -61,6 +72,7 @@ function load(text: string, excluded: Id[] = [], casts: Cast[] = []): string {
     sel: { fight: -1, range: null }, target: 'all', excluded: new Set(excluded),
     wins: [{ metric: 'dmg', open: null, worst: false }, { metric: 'heal', open: null, worst: false }],
     hpWho: null, chart: 'dmg', tab: 0, thief: null, casts, spell: new Map(), spellWho: null, chatError: '',
+    cmp: { log: '', other: null, fight: null, measure: 'dmg', items: null },
   };
   analyse(d);
   pickFight(d, latestFight(d.fights));
@@ -72,6 +84,7 @@ function load(text: string, excluded: Id[] = [], casts: Cast[] = []): string {
 function pickFight(d: Data, fight: number) {
   d.sel = { fight, range: null };
   d.thief = null;
+  if (!d.cmp.log) d.cmp.fight = null; // a fight picked from another log stays
   if (typeof d.target === 'object') d.target = 'all';
   for (const w of d.wins) { w.open = null; w.worst = false; }
   // Below the chart: the player who was closest to the edge in this fight.
@@ -97,7 +110,7 @@ function name(id: Id | null, metric: Metric = 'dmg'): string {
 function color(id: Id | null): string {
   if (id === null) return GREY;
   if (data!.side.get(id) === 'creature') return CREATURE;
-  if (set.roles[id]) return ROLE_COLOR[set.roles[id]];
+  if (Object.hasOwn(set.roles, id)) return ROLE_COLOR[set.roles[id]];
   const i = data!.players.indexOf(id);
   return PALETTE[i] ?? `hsl(${Math.round(i * 137.5) % 360} 60% 60%)`;
 }
@@ -118,7 +131,7 @@ function start(error = '') {
     h('p', { class: 'dim' }, 'Paste the chat from the same time, with seconds in the timestamps. Only the attack spells are read from it; everything else is thrown away.'),
     chat);
   const area = h('textarea', {
-    'aria-label': 'Server Log text', spellcheck: 'false', placeholder: "21:15:20 Captain Banner loses 305 hitpoints due to your attack.\n21:15:21 You heal yourself for 412 hitpoints.",
+    id: 'log', 'aria-label': 'Server Log text', spellcheck: 'false', placeholder: "21:15:20 Captain Banner loses 305 hitpoints due to your attack.\n21:15:21 You heal yourself for 412 hitpoints.",
     onpaste: () => setTimeout(() => { if (!more.open) go(area.value); }), // with the chat box open, wait for the button
   });
   app.className = '';
@@ -138,8 +151,15 @@ async function readFile(f: File) {
   // A chat file dropped on an open log belongs to that log.
   if (data && !demo && parseChat(text).length && !parseLog(text).events.length) return showChat(data, text);
   own();
-  const error = openLog(text, document.querySelector<HTMLTextAreaElement>('#chat')?.value);
-  if (error) start(error);
+  const log = document.querySelector<HTMLTextAreaElement>('#log'), chat = document.querySelector<HTMLTextAreaElement>('#chat');
+  if (!log || !chat) { const error = openLog(text); if (error) start(error); return; }
+  // On the start screen a wrong file must not wipe what is already typed there, and a chat file goes to the chat field.
+  let error = openLog(text, chat.value);
+  if (error && parseChat(text).length) {
+    chat.value = text; chat.closest('details')!.open = true;
+    error = log.value.trim() ? openLog(log.value, text) : 'Local Chat added. Now paste the Server Log from the same time.';
+  }
+  if (error) $('.err').textContent = error;
 }
 function pickFile() {
   const input = h('input', { type: 'file', accept: '.txt,.log,text/plain', onchange: () => { if (input.files?.[0]) void readFile(input.files[0]); } });
@@ -151,8 +171,8 @@ function openLog(text: string, chat = ''): string {
   const error = load(text);
   const d = data;
   if (error || !d) return error;
-  keep(d);
   if (chat.trim()) showChat(d, chat);
+  if (!d.casts.length) keep(d); // otherwise addChat has kept it, with the casts
   return '';
 }
 function keep(d: Data, casts?: Cast[]) {
@@ -169,6 +189,7 @@ function addChat(d: Data, text: string): string {
   if (!chat.length) return 'No attack spells found. Paste the Local Chat with its timestamps, seconds included.';
   const { casts, owner } = castsFor(d.log, chat, set.owner);
   const spell = assignSpells(d.log.events, casts);
+  if (!owner && !casts.length && d.log.names.has(YOU)) return 'Could not tell which character in the chat is you. Fill in “Log recorded by” at the bottom of the page, then add the chat again. Also check that the chat is from the same time.';
   if (!spell.size) return 'None of those casts fall on a hit in this log. Is the chat from the same time?';
   d.casts = casts; d.spell = spell;
   if (owner && owner !== set.owner) { set.owner = owner; save(); } // the chat tells who recorded the log
@@ -232,14 +253,16 @@ async function showDemo() {
 function render(focus?: string) {
   const d = data!;
   focus ??= (document.activeElement as HTMLElement | null)?.dataset?.f;
-  const scroll = [...document.querySelectorAll('.body')].map(b => b.scrollTop), ctx = context(d);
+  const scroll = [...document.querySelectorAll('.body')].map(b => b.scrollTop), along = $('.rot')?.scrollLeft ?? 0, ctx = context(d);
   const ev = select(d.log, d.fights, d.sel);
   const fight = d.fights[d.sel.fight];
   view = { ev, secs: seconds(d.fights, d.sel), tallies: [tally(ev, d.wins[0].metric, ctx), tally(ev, d.wins[1].metric, ctx)], boss: fight ? bossHp(d.log, fight) : null };
   tip.hidden = true;
   app.className = `tab${d.tab}`;
-  app.replaceChildren(header(d), ...(demo ? [demoBar()] : []), views(d), h('main', { class: 'wins' }, ...(d.tab === STEAL_TAB ? stealWins(d) : d.tab === SPELL_TAB ? spellWins(d) : [win(d, 0), win(d, 1)])), timeline(d), tabs(d), footer(d));
+  app.replaceChildren(header(d), ...(demo ? [demoBar()] : []), views(d), h('main', { class: 'wins' }, ...(d.tab === STEAL_TAB ? stealWins(d) : d.tab === SPELL_TAB ? spellWins(d) : d.tab === COMPARE_TAB ? compareWins(d) : [win(d, 0), win(d, 1)])), timeline(d), tabs(d), footer(d));
   document.querySelectorAll('.body').forEach((b, i) => { b.scrollTop = focus === `${i}worst-open` ? b.scrollHeight : scroll[i] ?? 0; });
+  const rot = $('.rot');
+  if (rot) rot.scrollLeft = along;
   paintTimeline(d);
   focus = focus?.replace('worst-open', 'back');
   if (focus) document.querySelector<HTMLElement>(`[data-f="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
@@ -258,7 +281,9 @@ function header(d: Data) {
       h('option', { value: -1, selected: d.sel.fight === -1 }, `Whole log · ${plural(d.fights.length, 'fight')}`)),
     h('span', { class: 'grow' }),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', 'data-f': 'hide', checked: set.hidden, onchange: (e: Event) => { set.hidden = (e.target as HTMLInputElement).checked; save(); render(); } }), 'Hide names'),
-    h('button', { class: 'btn', 'data-f': 'copy', onclick: copy }, 'Copy results'),
+    h('button', { class: 'btn', 'data-f': 'copy', onclick: () => void copy('[data-f=copy]', report(d)) }, 'Copy results'),
+    h('button', { class: 'btn', 'data-f': 'discord', onclick: () => void copy('[data-f=discord]', discordText(shared(d, true))) }, 'Copy for Discord'),
+    h('button', { class: 'btn', 'data-f': 'card', onclick: () => openCard(names => shared(d, names), !set.hidden, 'tibialogs-card.png') }, 'Image card'),
     h('button', { class: 'btn', 'data-f': 'save', title: `A page with this log inside, ${set.hidden ? 'without player names' : 'including player names'}`, onclick: saveFile }, 'Save a file to share'),
     !demo && h('button', { class: 'btn', 'data-f': 'new', onclick: () => start() }, 'Another log'));
 }
@@ -502,7 +527,145 @@ function spellWins(d: Data): Node[] {
       h('p', { class: 'dim pad' }, 'Spell names from TibiaWiki. Spell icons © CipSoft GmbH.')),
     box('Spells', [h('strong', {}, who === null ? 'Spells' : name(who)), targetSwitch(d, 1) as Node, h('span', { class: 'sum' }, fmt(total), h('small', {}, ` · ${fmt(total / view.secs)} DPS`))],
       ...(list.length ? spellBars(d, list) : [h('p', { class: 'none' }, 'Nothing in the selected range.')])),
+    rotationWin(d),
   ];
+}
+
+/* ---------- rotation ---------- */
+const PX = 14, LONGEST = 1200; // pixels per second; seconds that one strip shows
+/** Everyone with casts in the selected range, or null when it is too long to draw. */
+function rotations(d: Data): (Rotation & { id: Id })[] | null {
+  const [lo, hi] = bounds(d);
+  if (hi - lo >= LONGEST) return null;
+  const events = view.ev.map(x => x.e), casters = new Set(d.casts.map(c => c.by));
+  const team = teamSeconds(events.filter(e => e.k === 'd' && e.by !== null && d.side.get(e.by) === 'player' && d.side.get(e.to) === 'creature').map(e => ({ t: e.t, by: e.by! })));
+  return d.players.filter(p => casters.has(p)).map(id => ({ id, ...rotation(events, d.casts, d.spell, id, lo, hi, team) })).filter(r => r.said.length);
+}
+function paceText(r: Rotation): string {
+  const g = longestGap(r);
+  return [
+    plural(r.said.length, 'cast'), r.perMinute !== null && `${r.perMinute.toFixed(1)} a minute`, r.typical !== null && `usually ${r.typical} s apart`,
+    g ? `longest gap ${g.secs} s at ${clock(g.from)}` : r.said.length > 1 && 'no gaps',
+  ].filter(Boolean).join(' · ');
+}
+function rotationWin(d: Data): Node {
+  const all = rotations(d), [lo, hi] = bounds(d), width = (hi - lo) * PX + 28, x = (t: number) => (t - lo) * PX;
+  const tipped = <T extends HTMLElement>(el: T, make: () => Node[]) => { tips.set(el, make); return el; };
+  const line = (text: string, dim = false) => h('div', { class: dim ? 'dim' : undefined }, text);
+  const body = !all ? [h('p', { class: 'none' }, `Pick a fight or a range of up to ${LONGEST / 60} minutes to see the casts one by one.`)]
+    : !all.length ? [h('p', { class: 'none' }, 'No casts in the selected range.')]
+    : [h('div', { class: 'rot', tabindex: 0, role: 'group', 'data-f': 'rot', 'aria-label': 'Attack spells over time, scrolls sideways' },
+        h('div', { class: 'ticks', style: `width:${width}px`, 'aria-hidden': 'true' },
+          ...Array.from({ length: Math.floor(hi / 10) - Math.ceil(lo / 10) + 1 }, (_, i) => (Math.ceil(lo / 10) + i) * 10).map(t => h('span', { style: `left:${x(t)}px` }, clock(t)))),
+        ...all.map(r => h('div', { class: 'lane', style: `width:${width}px` },
+          h('p', { class: 'pace' }, h('b', { style: `color:${color(r.id)}` }, name(r.id)), ` ${paceText(r)}`),
+          h('div', { class: 'track', role: 'img', 'aria-label': `${name(r.id)}: ${paceText(r)}` },
+            ...r.gaps.map(g => tipped(h('span', { class: 'gap', style: `left:${x(g.from) + 26}px;width:${(g.to - g.from) * PX - 28}px` }, `${g.secs} s`), () => [
+              h('b', {}, `No attack spell for ${g.secs} s`), line(`${clock(g.from)}–${clock(g.to)}`, true),
+              ...(g.secs < g.to - g.from ? [line('Without the time when most of the team was not hitting', true)] : []),
+              ...(g.hits ? [line(`${plural(g.hits, 'hit')} without a spell: ${fmt(g.n)}`)] : []),
+            ])),
+            ...r.said.map(c => {
+              const icon = spellIcon(c.words), at = `left:${x(c.t)}px`, cls = `cast${c.hits ? '' : ' missed'}`;
+              return tipped(icon ? h('img', { src: icon, alt: '', width: 24, height: 24, class: cls, style: at, draggable: 'false' }) : h('i', { class: `${cls} noicon`, style: at }), () => [
+                h('b', {}, spellName(c.words)), line(clock(c.t), true), line(c.hits ? `${fmt(c.n)} damage, ${plural(c.hits, 'hit')}` : 'No hit matched'),
+              ]);
+            }))))),
+      h('p', { class: 'dim pad' }, 'A gap is 4 s or more without an attack spell. Time when most of the team was not hitting is not counted. Runes, healing and support spells are not shown, and casts out of your screen are not in the chat, so a gap is not always a pause.')];
+  return h('section', { class: 'win rotation', 'aria-label': 'Rotation' }, h('div', { class: 'title' }, h('strong', {}, 'Rotation')), h('div', { class: 'body' }, ...body));
+}
+
+/* ---------- compare ---------- */
+const MEASURES: Record<Measure, [string, string]> = { dmg: ['Damage', 'DPS'], heal: ['Healing', 'HPS'], taken: ['Taken', 'a second'] };
+/** Both fights, or null when there is only one. */
+function compared(d: Data) {
+  if (d.sel.fight < 0) return null;
+  const other = d.cmp.log ? d.cmp.other : d;
+  if (!other) return null;
+  const fight = d.cmp.fight ?? (other === d ? earlier(d.fights, d.sel.fight) : sameBoss(other.fights, d.fights[d.sel.fight].boss)) ?? -1;
+  if (!other.fights[fight] || (other === d && fight === d.sel.fight)) return null;
+  return { other, fight, a: totals(d, d.sel.fight, d.excluded), b: totals(other, fight, d.excluded) };
+}
+/** Names in either log. Players who are only in the other log get the numbers after the ones in this log. */
+function namer(d: Data, other: Opened) {
+  const extra = playersByActivity(other.log, other.side).filter(id => id !== YOU && !d.alias.has(id));
+  return (id: Id) => {
+    if (id === YOU || d.log.names.has(id)) return name(id);
+    const i = set.hidden ? extra.indexOf(id) : -1;
+    return i < 0 ? other.log.names.get(id) ?? id : `Player ${d.alias.size + i + 1}`;
+  };
+}
+function changeText(x: number | null): string {
+  if (x === null) return '';
+  const p = Math.round(100 * x);
+  return p ? `${p > 0 ? '+' : '−'}${fmt(Math.abs(p))}%` : '0%';
+}
+function fightRows(c: NonNullable<ReturnType<typeof compared>>): [string, string, string, string][] {
+  const { a, b } = c, rate = perSecond(a, b), out: [string, string, string, string][] = [];
+  const row = (label: string, x: number | null, y: number | null, show = fmt) => { if (x !== null || y !== null) out.push([label, x === null ? '–' : show(x), y === null ? '–' : show(y), changeText(change(x, y))]); };
+  if (rate) row('Time', a.secs, b.secs, span);
+  for (const m of ['dmg', 'heal', 'taken'] as const) {
+    const [label, unit] = MEASURES[m], long = m === 'taken' ? 'Damage taken' : label;
+    row(long, a.total[m], b.total[m]);
+    if (rate) row(m === 'taken' ? 'Taken a second' : unit, a.total[m] / a.secs, b.total[m] / b.secs);
+  }
+  row('Boss lost ≈ HP', a.bossLost, b.bossLost);
+  return out;
+}
+function compareWins(d: Data): Node[] {
+  const c = d.cmp, box = (title: string, head: (Node | false)[], ...kids: (Node | false)[]) => h('section', { class: 'win', 'aria-label': title }, h('div', { class: 'title' }, ...head), h('div', { class: 'body' }, ...kids));
+  const head = [h('strong', {}, 'Compare two fights')];
+  if (d.sel.fight < 0) return [box('Compare', head, h('p', { class: 'none' }, 'Pick one fight at the top of the page to compare it with another.'))];
+  // The demo and a saved file have nothing to do with the logs kept in this browser.
+  if (!c.items) { c.items = []; if (persist && !demo) void past.list().then(x => { c.items = x.filter(i => i.id !== past.fingerprint(d.raw)); if (data === d && d.tab === COMPARE_TAB && c.items.length) render(); }); }
+  if (!c.log && d.fights.length < 2 && !c.items.length) return [box('Compare', head, h('p', { class: 'none' }, 'There is only one fight here. Open a log with more fights, or open two logs one after the other: the ones under “Recent logs” can be compared too.'))];
+
+  const result = compared(d), from = c.log ? c.other : d, label = (o: Opened, f: Fight) => `${o === d ? name(f.boss) : o.log.names.get(f.boss) ?? f.boss} · ${clock(f.start).slice(0, 5)}${o.log.hasSeconds ? ` · ${span(f.secs)}` : ''} · ${short(f.damage)}`;
+  const pickLog = async (id: string) => {
+    c.log = id; c.other = null; c.fight = null;
+    if (id) {
+      const x = await past.read(id);
+      if (c.log !== id) return; // another one was picked meanwhile
+      if (x) c.other = { raw: x.text, ...open(parseLog(x.text)) }; else { c.log = ''; c.items = null; }
+    }
+    if (data === d) render('cmplog');
+  };
+  const when = (t: number) => new Date(t).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const choose = h('div', { class: 'pick' },
+    c.items.length > 0 && h('label', {}, 'From ', h('select', { 'data-f': 'cmplog', onchange: (e: Event) => void pickLog((e.target as HTMLSelectElement).value) },
+      h('option', { value: '' }, 'this log'), ...c.items.map(i => h('option', { value: i.id, selected: i.id === c.log }, `${i.title} · opened ${when(i.at)}`)))),
+    from && h('label', {}, 'Compare with ', h('select', { 'data-f': 'cmpfight', onchange: (e: Event) => { c.fight = +(e.target as HTMLSelectElement).value; render(); } },
+      !result && h('option', { value: -1, selected: true }, 'pick a fight'),
+      ...from.fights.map((f, i) => (from === d && i === d.sel.fight ? false : h('option', { value: i, selected: i === result?.fight }, label(from, f)))).reverse())));
+  if (!result) return [box('Compare', head, choose, h('p', { class: 'none' }, c.log && !from ? 'Opening…' : 'No earlier fight against the same boss in this log. Pick another fight to compare with.'))];
+
+  const { a, b, other } = result, who = namer(d, other), rate = perSecond(a, b);
+  const table = (first: string, rows: [Node | string, string, string, string][]) => h('table', { class: 'cmp' },
+    h('thead', {}, h('tr', {}, ...[first, 'This fight', 'Other fight', 'Change'].map(x => h('th', { scope: 'col' }, x)))),
+    h('tbody', {}, ...rows.map(([x, ...r]) => h('tr', {}, h('th', { scope: 'row' }, x), ...r.map(y => h('td', {}, y))))));
+  const seg = h('span', { class: 'seg', role: 'group', 'aria-label': 'What to compare' }, ...(Object.keys(MEASURES) as Measure[]).map(m =>
+    h('button', { 'aria-pressed': String(c.measure === m), 'data-f': `cmp${m}`, onclick: () => { c.measure = m; render(); } }, MEASURES[m][0])));
+  const show = (n: number | null) => (n === null ? '–' : fmt(n)), list = lines(a, b, c.measure);
+  return [
+    box('Compare', head, choose, table('', fightRows(result)),
+      a.boss !== b.boss && h('p', { class: 'dim pad' }, 'These are different bosses, so the numbers may say little.'),
+      !rate && h('p', { class: 'dim pad' }, 'One of the logs has no seconds, so totals are compared and not values per second.'),
+      h('p', { class: 'dim pad' }, `Whole fights are compared${d.sel.range ? ', not the range picked on the timeline' : ''}. The change is from the other fight to this one. Boss HP is a lower bound.`)),
+    box('Players', [seg, h('span', { class: 'sum' }, h('small', {}, rate ? MEASURES[c.measure][1] : 'totals'))],
+      list.length ? table('Player', list.map(r => [h('span', { style: `color:${d.side.get(r.id) ? color(r.id) : GREY}` }, who(r.id)), show(r.a), show(r.b), r.a === null ? 'only in the other' : r.b === null ? 'only in this' : changeText(r.change)]))
+        : h('p', { class: 'none' }, 'Nothing in either fight.'),
+      other !== d && h('p', { class: 'dim pad' }, '“You” is whoever recorded each log.')),
+  ];
+}
+function compareText(d: Data): string | null {
+  const r = compared(d);
+  if (!r) return null;
+  const who = namer(d, r.other), title = (o: Opened, i: number) => { const f = o.fights[i]; return `${o.log.names.get(f.boss) ?? f.boss} ${clock(f.start).slice(0, 5)}`; };
+  const [label, unit] = MEASURES[d.cmp.measure], show = (n: number | null) => (n === null ? 'not there' : fmt(n));
+  const pair = (x: string, y: string, z: string) => `${x} vs ${y}${z && ` (${z})`}`;
+  return [`${title(d, d.sel.fight)} vs ${title(r.other, r.fight)}`, '',
+    ...fightRows(r).map(([k, x, y, z]) => `${k}: ${pair(x, y, z)}`), '', `${label}${perSecond(r.a, r.b) ? `, ${unit}` : ''}:`,
+    ...lines(r.a, r.b, d.cmp.measure).map(x => `${who(x.id)}: ${pair(show(x.a), show(x.b), changeText(x.change))}`)].join('\n');
 }
 
 /* ---------- timeline ---------- */
@@ -533,7 +696,7 @@ function timeline(d: Data) {
       low && h('button', { class: 'link', 'data-f': 'low', title: 'Show the worst 10 seconds', onclick: () => {
         d.wins[1] = { metric: 'taken', open: { id: d.hpWho }, worst: true }; d.tab = 1; render('1worst-open');
       } }, `lowest −${fmt(-low.v)} at ${clock(low.t)}`),
-      view.boss && h('span', { class: 'bosshp', title: 'Damage the boss took minus what it healed, over the whole fight, counting the end as its death. The real value is higher if the boss lived.' }, `${name(view.boss.id)} ≈ ${short(view.boss.max)} HP`),
+      view.boss && h('span', { class: 'bosshp', title: 'Damage the boss took minus what it healed, over the whole fight, counting the end as its death. A lower bound: the real number is higher if the boss lived.' }, `${name(view.boss.id)} lost ≈ ${short(view.boss.max)} HP`),
       h('span', { class: 'grow' }),
       field('From', lo, t => range(t, hi)), field('To', hi, t => range(lo, t)),
       h('button', { class: 'btn', 'data-f': 'full', disabled: !d.sel.range, onclick: () => { d.sel.range = null; render('chart'); } }, d.sel.fight < 0 ? 'Whole log' : 'Whole fight')),
@@ -568,7 +731,7 @@ function paintTimeline(d: Data) {
 
 function tabs(d: Data) {
   const b = (i: number, text: string) => h('button', { 'aria-pressed': String(d.tab === i), 'data-f': `tab${i}`, onclick: () => { d.tab = i; render(); scrollTo(0, 0); } }, text);
-  return h('nav', { class: 'tabs', 'aria-label': 'View' }, b(0, METRICS[d.wins[0].metric].name), b(1, METRICS[d.wins[1].metric].name), b(2, 'Timeline'), b(STEAL_TAB, 'Lifesteal'), b(SPELL_TAB, 'Spells'));
+  return h('nav', { class: 'tabs', 'aria-label': 'View' }, b(0, METRICS[d.wins[0].metric].name), b(1, METRICS[d.wins[1].metric].name), b(2, 'Timeline'), b(STEAL_TAB, 'Lifesteal'), b(SPELL_TAB, 'Spells'), b(COMPARE_TAB, 'Compare'));
 }
 /** The same choice on a wide screen. */
 function views(d: Data) {
@@ -576,7 +739,7 @@ function views(d: Data) {
   const b = (tab: number, pressed: boolean, f: string, ...text: (string | Node | false)[]) =>
     h('button', { 'aria-pressed': String(pressed), 'data-f': f, onclick: () => { d.tab = tab; render(); } }, ...text);
   return h('nav', { class: 'views', 'aria-label': 'View' }, b(0, d.tab < STEAL_TAB, 'vmain', 'Damage and healing'), b(STEAL_TAB, d.tab === STEAL_TAB, 'vsteal', METRICS.steal.name, n > 0 && h('small', {}, ` ${short(n)}`)),
-    b(SPELL_TAB, d.tab === SPELL_TAB, 'vspell', 'Damage by spell'));
+    b(SPELL_TAB, d.tab === SPELL_TAB, 'vspell', 'Damage by spell'), b(COMPARE_TAB, d.tab === COMPARE_TAB, 'vcompare', 'Compare'));
 }
 function footer(d: Data) {
   const odd = d.log.odd.length, text = `${plural(d.log.lines, 'line')}, ${fmt(odd)} with hitpoints not recognised`;
@@ -600,6 +763,8 @@ function barTip(el: Element | null, px: number, py: number) {
 }
 const inWins = (e: Event) => (e.target as Element).closest('.wins') !== null, barOf = (e: Event) => (e.target as Element).closest('.bar');
 app.addEventListener('pointermove', e => { if (e.pointerType === 'mouse' && inWins(e)) barTip(barOf(e), e.clientX, e.clientY); });
+app.addEventListener('pointermove', e => { const x = tips.get(e.target as Element); if (x) { tip.replaceChildren(...x()); placeTip(tip, e.clientX, e.clientY); } });
+app.addEventListener('pointerdown', e => { const x = tips.get(e.target as Element); if (x) { tip.replaceChildren(...x()); placeTip(tip, e.clientX, e.clientY); } });
 app.addEventListener('pointerout', e => { if (inWins(e)) tip.hidden = true; });
 app.addEventListener('focusin', e => {
   const el = barOf(e);
@@ -609,9 +774,15 @@ app.addEventListener('focusin', e => {
 });
 
 /* ---------- sharing ---------- */
+const targetNote = (d: Data) =>
+  d.target === 'all' ? '' : d.target === 'boss' ? '(boss)' : d.target === 'rest' ? '(without the boss)' : `(${name(d.target.id)})`;
+/** The fight on screen for Discord and the image card. Without `names`, players are "Player 1" and so on. */
+const shared = (d: Data, names: boolean) =>
+  summarise({ log: d.log, ctx: context(d), sel: d.sel, players: d.players, boss: view.boss, note: targetNote(d) },
+    id => (!names && id !== null && d.alias.get(id)) || (!names && id === YOU ? 'You' : name(id)));
 function report(d: Data) {
   const f = d.fights[d.sel.fight], [lo, hi] = bounds(d), off = [...d.excluded].filter(id => d.both.has(id));
-  const target = d.target === 'all' ? '' : d.target === 'boss' ? ' (boss)' : d.target === 'rest' ? ' (without the boss)' : ` (${name(d.target.id)})`;
+  const note = targetNote(d), target = note && ` ${note}`;
   const out = [`${f ? name(f.boss) : 'Whole log'}, ${clock(lo)}–${clock(hi)}`];
   if (d.tab === STEAL_TAB) {
     const { thief, thieves, fed } = stealData(d);
@@ -625,30 +796,34 @@ function report(d: Data) {
     const { who, list } = spellData(d), s = bySpell(list, d.spell);
     if (who !== null) out.push('', `${name(who)}, damage by spell${target}: ${fmt(s.total)}`);
     s.rows.forEach((r, k) => out.push(`${k + 1}. ${r.words === null ? 'No spell matched' : spellName(r.words)}: ${fmt(r.n)} (${pct(r.n, s.total)}${r.words === null ? '' : `, ${plural(r.casts, 'cast')}`})`));
+    const r = who !== null && rotations(d)?.find(x => x.id === who);
+    if (r) out.push('', `Attack spells: ${paceText(r)}`);
     return out.join('\n');
   }
+  if (d.tab === COMPARE_TAB) return compareText(d) ?? out.join('\n');
   d.wins.forEach((w, i) => {
     const t = view.tallies[i];
     out.push('', `${METRICS[w.metric].name}${w.metric === 'dmg' ? target : ''}: ${fmt(t.total)}`);
     t.rows.forEach((r, k) => out.push(`${k + 1}. ${name(r.id, w.metric)}: ${fmt(r.n)} (${d.log.hasSeconds ? fmt(r.n / view.secs) + ', ' : ''}${pct(r.n, t.total)})`));
   });
-  if (view.boss) out.push('', `Estimated boss HP: ${name(view.boss.id)} ≈ ${fmt(view.boss.max)}`);
+  if (view.boss) out.push('', `${name(view.boss.id)} lost ≈ ${fmt(view.boss.max)} HP (lower bound)`);
   if (off.length) out.push('', `Left out: ${off.map(id => name(id)).join(', ')}`);
   return out.join('\n');
 }
+const flashing = new WeakMap<HTMLElement, { old: string; timer: number }>();
 function flash(q: string, text: string) {
-  const b = $(q), old = b.textContent;
+  const b = $(q), now = flashing.get(b), old = now?.old ?? b.textContent ?? '';
+  clearTimeout(now?.timer);
   b.textContent = text;
-  setTimeout(() => { b.textContent = old; }, 1800);
+  flashing.set(b, { old, timer: window.setTimeout(() => { b.textContent = old; flashing.delete(b); }, 1800) });
 }
-async function copy() {
-  const text = report(data!);
+async function copy(button: string, text: string) {
   let ok = true;
   try { await navigator.clipboard.writeText(text); } catch { // not available in a file opened from disk in some browsers
     const a = h('textarea', { value: text });
     document.body.append(a); a.select(); ok = document.execCommand('copy'); a.remove();
   }
-  flash('[data-f=copy]', ok ? 'Copied' : 'Could not copy');
+  flash(button, ok ? 'Copied' : 'Could not copy');
 }
 /** This same page with the log inside. With hidden names there are no real player names anywhere in the file. */
 function standalone(d: Data): string {
@@ -662,6 +837,7 @@ function standalone(d: Data): string {
   };
   const page = blank.cloneNode(true) as HTMLElement;
   page.querySelector('#demo')?.remove();
+  page.querySelectorAll('[data-og]').forEach(m => m.remove()); // the link preview belongs to the public page only
   page.querySelector('#preload')!.textContent = JSON.stringify(content).replace(/</g, '\\u003c');
   return '<!doctype html>\n' + page.outerHTML;
 }

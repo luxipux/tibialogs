@@ -154,6 +154,18 @@ describe('odd cases', () => {
     expect(list.map(e => [e.n, e.from?.to, e.from?.n])).toEqual([[1057, 'ann', 1057], [294, YOU, 588], [20, undefined, undefined]]);
     expect(stealRate(list)).toMatchObject({ min: 0.5, max: 1, steady: false });
   });
+  it('is not thrown off by a first line that was cut or has no time', () => {
+    const text = read('a'), whole = open(text);
+    for (const cut of [1, 2, 3, 4, 6, 7, 8, 9, 12]) {
+      const part = open(text.slice(cut));
+      expect(part.log.hasSeconds).toBe(true);
+      expect(part.log.events[0].t).toBeGreaterThan(21 * 3600);
+      expect(part.fights.map(f => f.secs)).toEqual(whole.fights.map(f => f.secs));
+    }
+    expect(open('Server Log\n' + text).by('dmg')).toEqual(whole.by('dmg'));
+    expect(parseLog('A rat loses 10 hitpoints due to your attack.').hasSeconds).toBe(false);
+    expect(parseLog(hit('10:00') + '\n' + hit('10:01')).hasSeconds).toBe(false);
+  });
   it('reports hitpoint lines it cannot read', () => {
     expect(parseLog('10:00:00 Something strange about 5 hitpoints here.').odd.length).toBe(1);
   });
@@ -172,6 +184,11 @@ describe('hidden names', () => {
       }
     });
   }
+  it('hides a player whose name is a word of the log', () => {
+    const text = '10:00:01 A rat loses 5 hitpoints due to an attack by Attack. (Onslaught)\n10:00:02 Attack loses 6 hitpoints due to an attack by a rat.\n10:00:02 Attack was healed by Bob for 7 hitpoints.';
+    expect(anonymiseLog(text, new Map([['attack', 'Player 1'], ['bob', 'Player 2']]))).toBe(
+      '10:00:01 A rat loses 5 hitpoints due to an attack by Player 1. (Onslaught)\n10:00:02 Player 1 loses 6 hitpoints due to an attack by a rat.\n10:00:02 Player 1 was healed by Player 2 for 7 hitpoints.');
+  });
   it('keeps a creature whose name contains a player name', () => {
     const text = '10:00:00 Captain Banner loses 5 hitpoints due to an attack by Banner.';
     expect(anonymiseLog(text, new Map([['banner', 'Player 1']]))).toContain('Captain Banner loses 5 hitpoints due to an attack by Player 1.');

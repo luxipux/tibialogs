@@ -47,16 +47,23 @@ export async function list(): Promise<HistoryItem[]> {
   } catch { return []; }
 }
 
+// Writes run one after the other: two at the same time could finish in the wrong order and bring back old data.
+let last: Promise<unknown> = Promise.resolve();
+const inTurn = (job: () => Promise<void>): Promise<void> => {
+  const p = last.then(job).catch(() => { /* no history, no harm */ });
+  last = p;
+  return p;
+};
+
 /** casts left out: keep the ones already stored for this log. An empty list removes them. */
-export async function remember(text: string, about: { title: string; fights: number; lines: number }, casts?: Cast[]): Promise<void> {
-  try {
+export const remember = (text: string, about: { title: string; fights: number; lines: number }, casts?: Cast[]): Promise<void> =>
+  inTurn(async () => {
     const id = fingerprint(text);
     casts ??= ((await done((await store('readonly')).get(id))) as Stored | undefined)?.casts;
     const rec: Stored = { id, at: Date.now(), ...about, ...(await pack(text)), casts };
     await done((await store('readwrite')).put(rec));
-    for (const old of (await list()).slice(KEEP)) await forget(old.id);
-  } catch { /* no history, no harm */ }
-}
+    for (const old of (await list()).slice(KEEP)) await done((await store('readwrite')).delete(old.id));
+  });
 
 export async function read(id: string): Promise<{ text: string; casts: Cast[] } | null> {
   try {
@@ -65,9 +72,5 @@ export async function read(id: string): Promise<{ text: string; casts: Cast[] } 
   } catch { return null; }
 }
 
-export async function forget(id: string): Promise<void> {
-  try { await done((await store('readwrite')).delete(id)); } catch { /* nothing to do */ }
-}
-export async function clear(): Promise<void> {
-  try { await done((await store('readwrite')).clear()); } catch { /* nothing to do */ }
-}
+export const forget = (id: string): Promise<void> => inTurn(async () => { await done((await store('readwrite')).delete(id)); });
+export const clear = (): Promise<void> => inTurn(async () => { await done((await store('readwrite')).clear()); });

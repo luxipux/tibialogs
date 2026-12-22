@@ -41,6 +41,16 @@ describe('damage by spell', () => {
   it('does not trust a remembered name that fits worse', () => {
     expect(castsFor(log, lines, 'Onlooker').owner).toBe('Mnich Testowy');
   });
+  it('does not take a stranger for the recorder', () => {
+    const stranger = parseChat('20:00:01 Onlooker [8]: exori gran\n20:00:03 Onlooker [8]: exori gran\n20:00:06 Onlooker [8]: exori gran');
+    expect(castsFor(log, stranger, '')).toEqual({ casts: [], owner: '' });
+    expect(castsFor(log, stranger.slice(0, 1), 'Mnich Testowy').owner).toBe('');
+  });
+  it('leaves out casts from another time', () => {
+    const late = parseChat(chat + '21:30:00 Mnich Testowy [500]: exori gran mas pug\n');
+    expect(late).toHaveLength(5);
+    expect(castsFor(log, late, '').casts).toHaveLength(3);
+  });
   it('gives a cast its burst, its echo, and nothing else', () => {
     // 100 + 120 stand together (own heal between them); the 40 after somebody else's hit is left over.
     const { total, rows } = bySpell(mine, spell);

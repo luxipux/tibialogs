@@ -12,16 +12,18 @@ Damage and healing meter for Tibia Server Logs. Runs in your browser and uploads
 - Ranks damage done, healing done, damage taken and more, for everyone, the boss only, or the rest.
 - Draws a timeline. Drag across it to count only that part.
 - Shows a player's worst moment: the ten seconds before their lowest point.
-- Estimates the boss's hitpoints (damage it took minus what it healed) and draws them falling over the fight.
+- Estimates the boss's hitpoints (damage it took minus what it healed) and draws them falling over the fight. The number is a lower bound.
 - Keeps your last 10 logs in this browser, so you can open them again.
 - **Lifesteal healing** tab: which hits healed the boss, and what share of each hit came back.
-- **Damage by spell** tab, if you add the Local Chat from the same time: how much each attack spell did, with its icon.
+- **Damage by spell** tab, if you add the Local Chat from the same time: how much each attack spell did, with its icon. Under it, **Rotation** shows every cast on a time strip, casts a minute and the longest gaps.
+- **Compare** tab: two fights side by side, from the same log or from one of your last logs, with the change for the whole team and for each player.
+- "Copy for Discord" copies a short table that stays aligned in a message. "Image card" makes a picture of the result; names are hidden until you tick "Show player names".
 - "Hide names" replaces player names, for screenshots and shared files.
 - "Save a file to share" makes one HTML file with the fight inside.
 
 ## Privacy
 
-There is no server. The log is read in the browser, is never uploaded. From a Local Chat only the attack spells are read (time, speaker, words); everything else is thrown away. Names, roles and switches are remembered in the browser's local storage. The last 10 logs you open are kept in this browser's IndexedDB, packed, and can be removed one by one or all at once; untick "Remember logs" on the start screen to keep none. "Save a file to share" does put the log and those casts in the file, so turn on "Hide names" first if the names should stay private.
+There is no server. The log is read in the browser and is never uploaded. From a Local Chat only the attack spells are read (time, speaker, words); everything else is thrown away. Names, roles and switches are remembered in the browser's local storage. The last 10 logs you open are kept in this browser's IndexedDB, packed, and can be removed one by one or all at once; untick "Remember logs" on the start screen to keep none. "Save a file to share" does put the log and those casts in the file, so turn on "Hide names" first if the names should stay private.
 
 ## How it reads the log
 
@@ -29,10 +31,12 @@ There is no server. The log is read in the browser, is never uploaded. From a Lo
 - A heal tagged `(lifesteal)` belongs to the damage line right above it, if both are about the same creature in the same second.
 - Lifesteal differs between bosses, often 50 to 100%, so the tool measures the share and does not assume one.
 - Missing hitpoints are an estimate: the tool assumes full health when the log starts.
-- Boss hitpoints are an estimate too: the end of the fight counts as the boss's death, so the real number is higher if it lived. A heal back to full between phases is taken into account.
+- Boss hitpoints are a lower bound: hits outside your log are not in it, and the end of the fight counts as the boss's death, so the real number is higher if it lived. A heal back to full between phases is taken into account.
 - Lines with hitpoints that it cannot read are counted at the bottom of the page.
 - Spells: the hits of one spell stand together in the log, and a cast in the chat takes the biggest such group of its caster in the same second. `exori gran mas nia` and `exevo mort ora` also get their second hit a second later, `exevo tempo mas san` explodes after three seconds.
 - Damage that no cast takes is shown as "No spell matched": auto-attacks, runes, or casts missing from the chat. An auto-attack in the same second as a spell that hit nothing can be counted to that spell.
+- A gap in Rotation is 4 seconds or more without an attack spell. Time when less than a third of the team was hitting is left out, for example a phase change. Runes, healing and support spells are not shown, and the chat misses casts that were out of your screen, so a gap is not always a pause.
+- Compare always takes whole fights. "You" is whoever recorded each log.
 
 ## Development
 
@@ -53,11 +57,16 @@ npm run build   # one file: dist/index.html
 | `src/anon.ts` | the log without player names |
 | `src/spells.ts` | Local Chat, and which spell did which hit |
 | `src/spells.json` | spell names (`node scripts/fetch-spells.mjs`) and icons (`scripts/spell-icons.py`) |
+| `src/rotation.ts` | casts over time, casts a minute, gaps |
+| `src/compare.ts` | two fights side by side |
+| `src/share.ts`, `src/card.ts` | the text for Discord and the image card |
+| `src/history.ts` | the last 10 logs, kept in the browser |
+| `og/card.png` | the picture in a link preview |
 | `demo/`, `tests/fixtures/` | logs with made-up player names |
 
 Never commit a raw log, because it has other players' names in it. Keep raw logs in `raw/` (ignored by git) and make a clean copy with `scripts/make-fixture.mjs`.
 
-Every push to `main` is tested, built and published to GitHub Pages by `.github/workflows/pages.yml`. The Pages build (`STANDALONE=1`) has no link back to the tibia-changes site.
+Every push to `main` is tested, built and published to GitHub Pages by `.github/workflows/pages.yml`. The Pages build (`STANDALONE=1`) has no link back to the tibia-changes site, and adds the title and picture that Discord shows for a link.
 
 ## Credits and licence
 

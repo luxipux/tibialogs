@@ -6,7 +6,10 @@ const [input, output, ...pairs] = process.argv.slice(2);
 if (!input || !output || !pairs.length) throw new Error('Usage: make-fixture.mjs <input> <output> "Real Name=New Name" ...');
 let text = readFileSync(input, 'utf8');
 const preload = text.match(/<script id="preload"[^>]*>([\s\S]*?)<\/script>/);
-if (preload) text = JSON.parse(preload[1]);
+if (preload) {
+  const saved = JSON.parse(preload[1]);
+  text = typeof saved === 'string' ? saved : saved.log; // very old files held only the log
+}
 
 const keep = /hitpoint|\bmana\b|^\S+ Using one of|was triggered|experience points|begins now/;
 let out = text.split(/\r?\n/).filter(l => keep.test(l)).join('\n') + '\n';

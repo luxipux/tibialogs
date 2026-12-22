@@ -29,23 +29,34 @@ export function parseChat(text: string): ChatCast[] {
 const DAY = 86400;
 const hitSeconds = (log: ParsedLog, who: Id) => log.events.filter(e => e.k === 'd' && e.by === who && e.to !== who).map(e => ({ t: e.t % DAY, n: e.n }));
 
+/** Was this time of day during the log? A few seconds of slack at the start, for spells that land later. */
+export function during(log: ParsedLog, t: number): boolean {
+  const first = log.events[0], last = log.events.at(-1);
+  if (!first || !last) return false;
+  return (((t - (first.t - 5)) % DAY) + DAY) % DAY <= last.t - first.t + 5;
+}
+
 /**
  * Names from the chat matched to names in the log. The log calls its own recorder "You", so their chat name is not in it:
- * it is `owner` if the chat has it, otherwise the missing speaker whose casts fit the most of your damage.
+ * it is `owner` if the chat has it, otherwise the missing speaker whose casts fit the most of your damage. In a real fight about 90% of
+ * your own casts fall in a second with your hits and at most 75% of anyone else's, so a weaker match is not taken. Then owner is ''.
  * Speakers who never appear in the log are left out.
  */
 export function castsFor(log: ParsedLog, chat: ChatCast[], owner: string): { casts: Cast[]; owner: string } {
   const key = (s: string) => s.toLowerCase();
+  chat = chat.filter(c => during(log, c.t)); // casts from another time say nothing about this log
   let me = '';
   if (log.names.has(YOU)) {
-    const mine = hitSeconds(log, YOU);
+    const mine = hitSeconds(log, YOU), seconds = new Set(mine.map(h => h.t));
+    const away = owner !== '' && !chat.some(c => key(c.name) === key(owner)); // the remembered recorder is not in this chat: be stricter
     const fits = [...new Set(chat.map(c => c.name))].filter(name => !log.names.has(key(name))).map(name => {
-      const at = new Set(chat.filter(c => c.name === name).map(c => c.t));
-      return { name, fit: mine.reduce((s, h) => s + (at.has(h.t) ? h.n : 0), 0) };
+      const said = chat.filter(c => c.name === name), at = new Set(said.map(c => c.t));
+      const landed = said.filter(c => seconds.has(c.t)).length;
+      return { name, fit: mine.reduce((s, h) => s + (at.has(h.t) ? h.n : 0), 0), sure: landed / said.length >= 0.75 && (!away || landed >= 3) };
     }).sort((a, b) => b.fit - a.fit);
     // The remembered name wins unless someone else clearly fits better: it may be left over from another character.
-    const known = fits.find(f => key(f.name) === key(owner));
-    me = (known && known.fit >= 0.6 * fits[0].fit ? known : fits[0]?.fit ? fits[0] : undefined)?.name ?? '';
+    const known = fits.find(f => key(f.name) === key(owner)), best = fits.find(f => f.sure);
+    me = (known && (!best || known.fit >= 0.6 * best.fit) ? known : best)?.name ?? '';
   }
   const casts: Cast[] = [];
   for (const c of chat) {

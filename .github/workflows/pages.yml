@@ -24,7 +24,6 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npx tsc --noEmit
       - run: npm test
       - name: Build (standalone, no link back to tibia-changes)
         run: npm run build

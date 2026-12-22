@@ -45,6 +45,9 @@ const OTHER = /^.+ was triggered\.$/;
 /** A creature heals itself with the damage of its own hit. The log marks these lines with (lifesteal). */
 export const isSteal = (e: HpEvent) => e.k === 'h' && e.tags.some(t => STEAL.test(t));
 
+/** "21:15:20" as "00:00:00": the way a line writes its time. '' for a line without one. */
+const stampShape = (line: string) => (line.match(/^\s*(\d{1,2}:\d\d(?::\d\d)?)(?:\.\d+)?\s/)?.[1] ?? '').replace(/\d/g, '0');
+
 const num = (s: string) => +s.replace(/,/g, '');
 
 export function parseLog(text: string, onLine?: (line: string, known: boolean) => void): ParsedLog {
@@ -69,9 +72,22 @@ export function parseLog(text: string, onLine?: (line: string, known: boolean) =
   interface Hit { by: Id; t: number; gap: number; e: HpEvent }
   let hit = null as Hit | null;
 
-  for (const raw of text.split(/\r?\n/)) {
-    if (!raw.trim()) continue;
+  // A selection copied from the game often starts in the middle of a line ("5:20 Captain Banner loses..."), and a file can start
+  // with a title. Such lines before the first proper one are not counted, or they would spoil the time of the whole log.
+  const rows = text.split(/\r?\n/).filter(l => l.trim()), shapes = rows.slice(0, 20).map(stampShape);
+  const usual = shapes.slice(1).find(Boolean) ?? shapes[0] ?? '';
+  let begun = !usual;
+
+  for (const raw of rows) {
     log.lines++;
+    if (!begun) {
+      begun = stampShape(raw) === usual;
+      if (!begun) {
+        if (/\bhitpoints?\b/.test(raw)) log.odd.push(raw.trim());
+        onLine?.(raw, false);
+        continue;
+      }
+    }
     const p = raw.match(/^\s*(?:(\d{1,2}):(\d\d)(?::(\d\d))?(?:\.\d+)?\s+)?(.*?)\s*$/)!;
     if (p[1] !== undefined) {
       const c = +p[1] * 3600 + +p[2] * 60 + (+p[3] || 0);
