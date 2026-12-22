@@ -29,6 +29,15 @@ beforeEach(async () => {
   $<HTMLTextAreaElement>('#log').value = ''; $<HTMLTextAreaElement>('#chat').value = '';
 });
 
+it('links to the source on the start screen and under the results', () => {
+  const link = (q: string) => { const a = $<HTMLAnchorElement>(`${q} a.src`); return [a.textContent, a.href, a.target, a.rel]; };
+  const right = ['Source on GitHub', 'https://github.com/luxipux/tibialogs', '_blank', 'noopener'];
+  expect(link('.start')).toEqual(right);
+  $<HTMLTextAreaElement>('#log').value = LOG;
+  button('Show results').click();
+  expect(link('footer')).toEqual(right);
+});
+
 describe('start screen', () => {
   it('keeps the casts in the history when log and chat are opened together', async () => {
     $<HTMLTextAreaElement>('#log').value = LOG; $<HTMLTextAreaElement>('#chat').value = CHAT;
@@ -171,5 +180,59 @@ describe('boss and rotation', () => {
     expect(document.querySelectorAll('.team .lane')).toHaveLength(2);
     $('[data-f="rottestowa osoba"]').click();
     expect($('.rotation .title').textContent).toContain('Testowa Osoba');
+  });
+});
+
+describe('Debuffs and charms', () => {
+  const open = () => { $<HTMLTextAreaElement>('#log').value = LOG; button('Show results').click(); $('[data-f=veffect]').click(); };
+  it('shows what Savage Blow added and remembers its level', () => {
+    $<HTMLTextAreaElement>('#log').value = `${LOG}\n10:00:09 A dragon loses 194 hitpoints due to your critical attack. (savage blow charm)`;
+    button('Show results').click(); $('[data-f=veffect]').click();
+    expect(document.body.textContent).toContain('Savage Blow made 1 critical hit stronger and added ≈ 23 to 44 damage');
+    const level = $<HTMLSelectElement>('[data-f=savage]');
+    level.value = '3'; level.dispatchEvent(new Event('change'));
+    expect(document.body.textContent).toContain('added ≈ 44 damage');
+    expect(JSON.parse(localStorage.getItem('who-hit-what')!).blows).toEqual({ extra: 50, savage: 3 });
+  });
+  it('has no charm fields when the log has no such tag', () => {
+    open();
+    expect(document.querySelector('[data-f=savage], [data-f=extra]')).toBeNull();
+  });
+});
+
+describe('phases', () => {
+  const two = (n: number) => String(n).padStart(2, '0');
+  const hits = (who: string, from: number, to: number) => Array.from({ length: to - from }, (_, i) => `20:0${Math.floor((from + i) / 60)}:${two((from + i) % 60)} ${who} loses 100 hitpoints due to your attack.`);
+  const show = (rows: string[]) => { $<HTMLTextAreaElement>('#log').value = rows.join('\n'); button('Show results').click(); };
+  const row = () => [...document.querySelectorAll<HTMLButtonElement>('.phases button')];
+  const sum = () => $('.win .sum').textContent;
+
+  it('selects a phase with one click, keeps the others, and goes back with the next click', () => {
+    show([...hits('A rat', 0, 40), ...hits('Testboss Shell', 40, 100), ...hits('Testboss Heart', 100, 130)]);
+    expect(row().map(b => b.textContent)).toEqual(['Adds 0:40', 'Shell 1:00', 'Heart 0:30']);
+    row()[1].focus(); row()[1].click();
+    expect(sum()).toMatch(/^6,000/);
+    expect(row().map(b => b.getAttribute('aria-pressed'))).toEqual(['false', 'true', 'false']);
+    expect(document.activeElement).toBe(row()[1]);
+    row()[1].click();
+    expect(sum()).toMatch(/^13,000/);
+    expect($<HTMLButtonElement>('[data-f=full]').disabled).toBe(true);
+    expect($('.time').textContent).toContain('not in the log');
+    const fight = $<HTMLSelectElement>('select[aria-label=Fight]');
+    fight.value = '-1'; fight.dispatchEvent(new Event('change'));
+    expect(row()).toEqual([]);
+  });
+  it('shows nothing new in a fight without phases', () => {
+    show(hits('Testboss', 0, 90));
+    expect($('.phases')).toBeNull();
+    expect($('.time').textContent).not.toMatch(/phase/i);
+  });
+  it('works them out again when the user says that a name is a player', () => {
+    show([...hits('Testboss', 0, 40), ...hits('Testowa Osoba', 40, 80)]);
+    expect(row()).toHaveLength(2);
+    const metric = $<HTMLSelectElement>('[data-f="0metric"]');
+    metric.value = 'ctaken'; metric.dispatchEvent(new Event('change'));
+    $('[data-f="0rowtestowa osoba"]').click(); $('[data-f="0side"]').click();
+    expect(row()).toHaveLength(0);
   });
 });

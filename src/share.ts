@@ -57,8 +57,10 @@ const NAME = 24, LIMIT = 2000;
 export interface Section { head: string; unit: string; secs: number | null; total: number; rows: Line[]; heals?: boolean; foot?: string }
 /** Two fights side by side. Rows: label, this fight, the other fight, change. */
 export interface Versus { title: string; totals: string[][]; head: string; players: string[][] }
+/** Labelled values in up to two groups, for views that are not a ranking. */
+export interface Listing { title: string; blocks: { head: string; rows: string[][] }[] }
 /** What is on screen, for Discord and the image card. */
-export type Shot = { fight: Summary; sections: Section[] } | { versus: Versus }
+export type Shot = { fight: Summary; sections: Section[] } | { versus: Versus } | { listing: Listing }
 
 /** Lines the columns up: column `left` to the left, the rest to the right. Empty columns go. */
 function align(cells: string[][], left: number): string[] {
@@ -92,6 +94,7 @@ function message(build: (rows: number) => string[]): string {
 /** The text for a message, under 2000 characters. */
 export function discordText(shot: Shot): string {
   if ('versus' in shot) return versusText(shot.versus);
+  if ('listing' in shot) return listingText(shot.listing);
   const { fight: s, sections } = shot;
   return message(rows => {
     const out = [[cut(clean(s.title), 80), s.secs === null && s.time ? `at ${s.time}` : s.time].filter(Boolean).join(' · ')];
@@ -104,6 +107,12 @@ export function discordText(shot: Shot): string {
     }
     return out;
   });
+}
+
+function listingText({ title, blocks }: Listing): string {
+  return message(rows => [cut(clean(title), 100), ...blocks.flatMap(b => [
+    '', cut(clean(b.head), 60), ...align(b.rows.slice(0, rows).map(([x, y]) => [cut(clean(x), 44), clean(y)]), 0), ...more(b.rows.length, Math.min(rows, b.rows.length)),
+  ])]);
 }
 
 function versusText({ title, totals, head, players }: Versus): string {

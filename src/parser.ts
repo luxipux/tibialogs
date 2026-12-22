@@ -21,8 +21,11 @@ export interface ParsedLog {
   events: HpEvent[];
   names: Map<Id, string>;
   hints: Map<Id, Side>;
+  common: Set<Id>; // written with "a" or "an": a kind of creature, while a boss has a name of its own
   starts: { boss: Id; t: number; at: number }[]; // at = number of events before the line
+  room: HpEvent[]; // summons killed by the room itself, see ROOM; not in events
   potions: { name: string; left: number; t: number }[];
+  procs: { name: string; t: number }[]; // "Momentum was triggered.", always about whoever recorded the log
   odd: string[]; // lines with hitpoints that no rule understood
   lines: number;
   hasSeconds: boolean;
@@ -41,7 +44,14 @@ const POTION = /^Using one of ([\d,]+) (.+?)\.\.\.$/;
 const START = /^Your fight against (.+?) begins now\b/;
 const XP = /^(.+?) gained [\d,]+ experience points?\.?$/;
 const SAVED = /^\s*Channel Server Log saved \w{3} (\w{3} \d{1,2}) \d\d:\d\d:\d\d (\d{4})\s*$/; // see saves.ts
-const OTHER = /^.+ was triggered\.$/;
+const PROC = /^(.+?) was triggered\.$/;
+
+/**
+ * In the rooms of Bakragore, Vemiath and Chagorz the mechanics blow up the summons every 90 seconds: "An elder bloodjaw loses 85547
+ * hitpoints." Nobody did that damage. Other hits without a source are far smaller, about 3,400 at most in the logs seen so far.
+ * Only creatures written with "a" or "an" count, so a boss never loses a part of its health here.
+ */
+const ROOM = 20000;
 
 /** A creature heals itself with the damage of its own hit. The log marks these lines with (lifesteal). */
 export const isSteal = (e: HpEvent) => e.k === 'h' && e.tags.some(t => STEAL.test(t));
@@ -53,7 +63,7 @@ const num = (s: string) => +s.replace(/,/g, '');
 
 export function parseLog(text: string, onLine?: (line: string, known: boolean) => void): ParsedLog {
   const log: ParsedLog = {
-    events: [], names: new Map(), hints: new Map(), starts: [], potions: [], odd: [], lines: 0, hasSeconds: true,
+    events: [], names: new Map(), hints: new Map(), common: new Set(), starts: [], room: [], potions: [], procs: [], odd: [], lines: 0, hasSeconds: true,
   };
   const hint = (id: Id, side: Side) => { if (log.hints.get(id) !== 'creature') log.hints.set(id, side); };
   const id = (raw: string): Id => {
@@ -62,7 +72,7 @@ export function parseLog(text: string, onLine?: (line: string, known: boolean) =
     const article = /^an? (?=\S)/i.test(s);
     if (article) s = s.replace(/^an? /i, '');
     const key = s.toLowerCase();
-    if (article) hint(key, 'creature');
+    if (article) { hint(key, 'creature'); log.common.add(key); }
     if (!log.names.has(key)) log.names.set(key, s[0].toUpperCase() + s.slice(1));
     return key;
   };
@@ -127,7 +137,8 @@ export function parseLog(text: string, onLine?: (line: string, known: boolean) =
         else if (/^your\b/.test(cause)) by = id('you');
         else if ((a = cause.match(/\bby (.+)$/))) by = id(a[1]);
         else if (cause) by = id(cause);
-        add({ k: 'd', to, by, n, mana, crit: /\bcritical\b/.test(cause.replace(/\bby .*$/, '')), tags: tagsOf(m[5]) });
+        if (by === null && !cause && !mana && n >= ROOM && /^an? /i.test(m[1])) log.room.push({ k: 'd', to, by, n, crit: false, mana, leech: false, tags: tagsOf(m[5]), t });
+        else add({ k: 'd', to, by, n, mana, crit: /\bcritical\b/.test(cause.replace(/\bby .*$/, '')), tags: tagsOf(m[5]) });
         if (by !== null) hit = { by, t, gap: 0, e: log.events.at(-1)! };
       }
     } else if ((m = s.match(GOT))) {
@@ -153,7 +164,9 @@ export function parseLog(text: string, onLine?: (line: string, known: boolean) =
       log.starts.push({ boss, t, at: log.events.length });
     } else if ((m = s.match(XP))) {
       hint(id(m[1]), 'player');
-    } else if (!OTHER.test(s)) {
+    } else if ((m = s.match(PROC))) {
+      log.procs.push({ name: m[1], t });
+    } else {
       known = false;
       if (/\bhitpoints?\b|\bloses? [\d,]+ mana\b/.test(s)) log.odd.push(raw.trim());
     }

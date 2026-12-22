@@ -12,9 +12,12 @@ import * as past from './history';
 import { openCard } from './card';
 import { discordText, summarise, type Section, type Shot } from './share';
 import { assignSpells, bySpell, castsFor, parseChat, spellIcon, spellName, type Cast } from './spells';
+import { findPhases, shortNames, type Phase } from './phases';
 import { longestGap, rotation, teamSeconds, type Rotation, type Said } from './rotation';
 import { earlier, lines, perSecond, sameBoss, totals, change, type Measure, type Opened } from './compare';
 import { drawTimeline, placeTip, R, ticks } from './timeline';
+import { DEMOS, type Demo } from './demos';
+import { DEFAULT_BLOWS, EXPOSE_POINTS, SAVAGE_POINTS, charmHits, critsBy, debuffs, exposed, lowAdded, procCounts, savageAdded, type Blows } from './effects';
 
 const blank = document.documentElement.cloneNode(true) as HTMLElement; // the empty page, for "save"
 const $ = <T extends HTMLElement>(q: string) => document.querySelector<T>(q)!;
@@ -31,7 +34,7 @@ const METRICS: Record<Metric, { name: string; unit: string; parts: string; none:
   cheal: { name: 'Creatures: healing done', unit: 'HPS', parts: 'Targets', none: 'Unknown source' },
   steal: { name: 'Lifesteal healing', unit: 'HPS', parts: 'Healed', none: 'Unknown hit' },
 };
-const STEAL_TAB = 3, SPELL_TAB = 4, COMPARE_TAB = 5;
+const STEAL_TAB = 3, SPELL_TAB = 4, COMPARE_TAB = 5, EFFECT_TAB = 6;
 const PALETTE = ['#4a90e2', '#e8743b', '#19a88b', '#e0559a', '#a58bf0', '#b8b23a', '#5fc3e4', '#e58a8a', '#7fbf5a', '#c77bd8'];
 const GREY = '#70767b', CREATURE = '#9a5f4a';
 
@@ -44,11 +47,13 @@ interface Data {
   casts: Cast[]; spell: Map<HpEvent, Cast>; // from the Local Chat; empty without one
   spellWho: Id | null; chatError: string;
   cmp: Compare;
+  takes: number; charmWho: Id | null; // debuffs view: what creatures take without Expose Weakness, and whose charms
+  kept?: string; // the history entry of this log: a longer one when an older save was opened
 }
 /** The other fight. log '': a fight of the open log, else the history entry `log`. fight null: the usual choice, -1: none. */
 interface Compare { log: string; other: (Opened & { raw: string }) | null; fight: number | null; measure: Measure; items: past.HistoryItem[] | null }
-let set: Settings = loadSettings(), persist = true, demo = false, data: Data | null = null;
-let view: { ev: Indexed[]; secs: number; tallies: [Tally, Tally]; boss: BossHp | null };
+let set: Settings = loadSettings(), persist = true, demo: Demo | null = null, data: Data | null = null;
+let view: { ev: Indexed[]; secs: number; tallies: [Tally, Tally]; boss: BossHp | null; phases: Phase[] }; // phases: of the whole fight, whatever range is selected
 const tips = new WeakMap<Element, () => Node[]>(); // what the tooltip says about a cast or a gap
 const barData = new WeakMap<Element, { row: Row; metric: Metric }>();
 
@@ -73,7 +78,7 @@ function load(text: string, excluded: Id[] = [], casts: Cast[] = []): string {
     sel: { fight: -1, range: null }, target: 'all', excluded: new Set(excluded),
     wins: [{ metric: 'dmg', open: null, worst: false }, { metric: 'heal', open: null, worst: false }],
     hpWho: null, chart: 'dmg', tab: 0, thief: null, casts, spell: new Map(), spellWho: null, chatError: '',
-    cmp: { log: '', other: null, fight: null, measure: 'dmg', items: null },
+    cmp: { log: '', other: null, fight: null, measure: 'dmg', items: null }, takes: 100, charmWho: null,
   };
   analyse(d);
   pickFight(d, latestFight(d.fights));
@@ -127,8 +132,10 @@ function color(id: Id | null): string {
 }
 const save = () => { if (persist) saveSettings(set); };
 /** Back to the visitor's own settings after the demo or someone else's saved file. */
-const own = () => { demo = false; if (!persist) { persist = true; set = loadSettings(); } };
+const own = () => { demo = null; if (!persist) { persist = true; set = loadSettings(); } };
 const context = (d: Data): Context => ({ side: d.side, fights: d.fights, target: d.target, excluded: d.excluded });
+
+const sourceLink = () => h('a', { class: 'src', href: 'https://github.com/luxipux/tibialogs', target: '_blank', rel: 'noopener' }, 'Source on GitHub');
 
 /* ---------- start screen ---------- */
 function start(error = '') {
@@ -152,10 +159,10 @@ function start(error = '') {
     area,
     more,
     h('div', { class: 'acts' }, h('button', { class: 'btn main', onclick: () => go(area.value) }, 'Show results'), h('button', { class: 'btn', onclick: pickFile }, 'Choose a file'),
-      demoText() && h('button', { class: 'btn', onclick: () => void showDemo() }, 'Show the demo')),
+      demoPacks() && h('button', { class: 'btn', onclick: () => void showDemo() }, 'Show the demo')),
     err,
     historyBox(),
-    h('p', { class: 'dim' }, 'Your log stays in this browser. Nothing is uploaded.')));
+    h('p', { class: 'dim' }, 'Your log stays in this browser. Nothing is uploaded. To check: once this page is open, switch the internet off and it still works. The code is public too: ', sourceLink(), '.')));
 }
 async function readFile(f: File) {
   const text = decode(await f.arrayBuffer());
@@ -189,7 +196,7 @@ function openLog(text: string, chat = ''): string {
 function keep(d: Data, casts?: Cast[]) {
   if (!persist || !set.remember) return;
   const last = d.fights[latestFight(d.fights)];
-  void past.remember(d.raw, { title: last ? name(last.boss) : 'Log', fights: d.fights.length, lines: d.log.lines }, casts);
+  void past.remember(d.raw, { title: last ? name(last.boss) : 'Log', fights: d.fights.length, lines: d.log.lines }, casts).then(id => { d.kept = id; });
 }
 
 /* ---------- Local Chat ---------- */
@@ -247,15 +254,26 @@ function historyBox() {
 const homeLink = () => !__STANDALONE__ && /^http/.test(location.protocol) && !preload && h('a', { class: 'home', href: './#tools' }, '‹ Tibia changes');
 
 /* ---------- demo ---------- */
-const demoText = () => $('#demo')?.textContent ?? '';
-/** The demo log is packed with gzip inside the page. Its settings are its own, so nothing is stored for the visitor. */
-async function showDemo() {
+/** Demo logs by id, or null in a saved file, which has none. */
+function demoPacks(): Record<string, string> | null {
+  try { return JSON.parse($('#demo')?.textContent ?? 'null'); } catch { return null; }
+}
+/** The demo logs are packed with gzip inside the page. Their settings are their own, so nothing is stored for the visitor. */
+let asked = 0;
+async function showDemo(which: Demo = DEMOS[0], tab = which.tab) {
+  const mine = ++asked;
   try {
-    const bytes = Uint8Array.from(atob(demoText()), c => c.charCodeAt(0));
-    const text = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
-    persist = false; demo = true;
-    set = { owner: 'Guido', roles: {}, sides: {}, hidden: false, gap: 10, remember: false };
-    load(text);
+    const bytes = Uint8Array.from(atob(demoPacks()![which.id]), c => c.charCodeAt(0));
+    const json = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+    if (mine !== asked) return; // another demo was picked meanwhile
+    const { log, casts } = JSON.parse(json) as { log: string; casts: [number, Id, string][] };
+    persist = false; demo = which;
+    set = { owner: which.owner, roles: {}, sides: {}, hidden: false, gap: 10, remember: false };
+    load(log, [], casts.map(([t, by, words]) => ({ t, by, words })));
+    const d = data!;
+    d.tab = tab;
+    if (d.fights.length > 1) d.cmp.fight = d.fights.length - 2; // the fight before, so Compare has something to show
+    render();
   } catch { start(); } // an old browser without DecompressionStream
 }
 
@@ -267,10 +285,10 @@ function render(focus?: string) {
   const scroll = [...document.querySelectorAll('.body')].map(b => b.scrollTop), ctx = context(d);
   const ev = select(d.log, d.fights, d.sel);
   const fight = d.fights[d.sel.fight];
-  view = { ev, secs: seconds(d.fights, d.sel), tallies: [tally(ev, d.wins[0].metric, ctx), tally(ev, d.wins[1].metric, ctx)], boss: fight ? bossHp(d.log, fight) : null };
+  view = { ev, secs: seconds(d.fights, d.sel), tallies: [tally(ev, d.wins[0].metric, ctx), tally(ev, d.wins[1].metric, ctx)], boss: fight ? bossHp(d.log, fight) : null, phases: fight ? findPhases(d.log, d.side, fight) : [] };
   tip.hidden = true;
   app.className = `tab${d.tab}`;
-  app.replaceChildren(header(d), ...(demo ? [demoBar()] : []), views(d), h('main', { class: 'wins' }, ...(d.tab === STEAL_TAB ? stealWins(d) : d.tab === SPELL_TAB ? spellWins(d) : d.tab === COMPARE_TAB ? compareWins(d) : [win(d, 0), win(d, 1)])), timeline(d), tabs(d), footer(d));
+  app.replaceChildren(header(d), ...(demo ? [demoBar()] : []), views(d), h('main', { class: 'wins' }, ...(d.tab === STEAL_TAB ? stealWins(d) : d.tab === SPELL_TAB ? spellWins(d) : d.tab === COMPARE_TAB ? compareWins(d) : d.tab === EFFECT_TAB ? effectWins(d) : [win(d, 0), win(d, 1)])), timeline(d), tabs(d), footer(d));
   document.querySelectorAll('.body').forEach((b, i) => { b.scrollTop = focus === `${i}worst-open` ? b.scrollHeight : scroll[i] ?? 0; });
   paintRotation(d);
   paintTimeline(d);
@@ -279,7 +297,9 @@ function render(focus?: string) {
 }
 
 const demoBar = () => h('div', { class: 'demo' },
-  h('span', {}, h('b', {}, 'Demo. '), 'A real Banner’s Nemesis fight. The players are renamed after the four founders of CipSoft.'),
+  h('div', { class: 'seg', role: 'group', 'aria-label': 'Demo log' }, ...DEMOS.map(x =>
+    h('button', { 'aria-pressed': String(x === demo), 'data-f': `demo${x.id}`, onclick: () => void showDemo(x) }, x.label))),
+  h('span', { class: 'grow' }, h('b', {}, 'Demo. '), demo!.about),
   h('button', { class: 'btn main', 'data-f': 'own', onclick: () => start() }, 'Use your own log'));
 
 function header(d: Data) {
@@ -514,7 +534,8 @@ function spellData(d: Data) {
 }
 function chatPanel(d: Data): Node[] {
   if (demo) return [
-    h('p', { class: 'pad' }, 'The demo has no Local Chat. Open your own log, then add the chat from the same time.'),
+    h('p', { class: 'pad' }, 'This demo has no Local Chat. Look at the Ferumbras one, or open your own log and add the chat from the same time.'),
+    h('button', { class: 'btn wide', 'data-f': 'demochat', onclick: () => void showDemo(DEMOS.find(x => x.chat), SPELL_TAB) }, 'Show the Ferumbras demo'),
     h('button', { class: 'btn main wide', 'data-f': 'own2', onclick: () => start() }, 'Use your own log'),
   ];
   const area = h('textarea', { class: 'chatarea', 'aria-label': 'Local Chat text', spellcheck: 'false', 'data-f': 'chattext', placeholder: '19:52:01 Your Character [500]: exori gran mas pug' });
@@ -539,7 +560,7 @@ function spellWins(d: Data): Node[] {
         onclick: () => { d.spellWho = r.id; render(); },
       })),
       h('p', { class: 'dim pad' }, players.length ? 'Players whose casts are in the chat. A spell gets the hits that land with its words, so an auto-attack in the same second as a miss can be counted to it.' : 'No casts hit anything in the selected range.'),
-      h('button', { class: 'btn wide', 'data-f': 'chatoff', onclick: () => { d.casts = []; d.spell = new Map(); d.chatError = ''; keep(d, []); render(); } }, 'Remove this Local Chat'),
+      ...(demo ? [] : [h('button', { class: 'btn wide', 'data-f': 'chatoff', onclick: () => { d.casts = []; d.spell = new Map(); d.chatError = ''; keep(d, []); render(); } }, 'Remove this Local Chat')]),
       h('p', { class: 'dim pad' }, 'Spell names from TibiaWiki. Spell icons © CipSoft GmbH.')),
     box('Spells', [h('strong', {}, who === null ? 'Spells' : name(who)), targetSwitch(d, 1) as Node, h('span', { class: 'sum' }, fmt(total), h('small', {}, ` · ${fmt(total / view.secs)} DPS`))],
       ...(list.length ? spellBars(d, list) : [h('p', { class: 'none' }, 'Nothing in the selected range.')])),
@@ -619,7 +640,7 @@ function paintRotation(d: Data) {
   const team = all.length < 2 ? [] : all.map(r => h('div', { class: 'lane', 'data-who': r.id },
     h('button', { class: 'lab', 'aria-pressed': String(r.id === who), 'data-f': `rot${r.id}`, title: paceText(r), style: `border-color:${color(r.id)}`, onclick: () => { d.spellWho = r.id; render(); } }, h('span', {}, name(r.id))),
     h('div', { class: 'track', role: 'img', 'aria-label': `${name(r.id)}: ${paceText(r)}` }, ...r.said.map(c => mark(c, color(r.id), 2)))));
-  const axis = ticks(lo, hi, perSec), band = h('span', { class: 'band', hidden: true }), over = h('div', { class: 'over', 'aria-hidden': 'true' }, ...axis.map(t => h('span', { class: 'line', style: `left:${at(t)}` })), band, h('span', { class: 'now', hidden: true }));
+  const axis = ticks(lo, hi, perSec), band = h('span', { class: 'band', hidden: true }), over = h('div', { class: 'over', 'aria-hidden': 'true' }, ...axis.map(t => h('span', { class: 'line', style: `left:${at(t)}` })), ...phaseCuts().filter(t => t > lo && t <= hi).map(t => h('span', { class: 'phase', style: `left:${at(t)}` })), band, h('span', { class: 'now', hidden: true }));
   box.style.setProperty('--left', `${left}px`);
   box.replaceChildren(over,
     h('div', { class: 'ticks', 'aria-hidden': 'true' }, ...axis.filter(t => (t - lo) * perSec < width - left - R - 50).map(t => h('span', { style: `left:${at(t)}` }, clock(t)))),
@@ -691,8 +712,8 @@ function compareWins(d: Data): Node[] {
   const head = [h('strong', {}, 'Compare two fights')];
   if (d.sel.fight < 0) return [box('Compare', head, h('p', { class: 'none' }, 'Pick one fight at the top of the page to compare it with another.'))];
   // The demo and a saved file have nothing to do with the logs kept in this browser.
-  if (!c.items) { c.items = []; if (persist && !demo) void past.list().then(x => { c.items = x.filter(i => i.id !== past.fingerprint(d.raw)); if (data === d && d.tab === COMPARE_TAB && c.items.length) render(); }); }
-  if (!c.log && d.fights.length < 2 && !c.items.length) return [box('Compare', head, h('p', { class: 'none' }, 'There is only one fight here. Open a log with more fights, or open two logs one after the other: the ones under “Recent logs” can be compared too.'))];
+  if (!c.items) { c.items = []; if (persist && !demo) void past.list().then(x => { c.items = x.filter(i => i.id !== past.fingerprint(d.raw) && i.id !== d.kept); if (data === d && d.tab === COMPARE_TAB && c.items.length) render(); }); }
+  if (!c.log && d.fights.length < 2 && !c.items.length) return [box('Compare', head, h('p', { class: 'none' }, demo ? 'There is only one fight in this demo. The Bakragore one has two.' : 'There is only one fight here. Open a log with more fights, or open two logs one after the other: the ones under “Recent logs” can be compared too.'))];
 
   const result = compared(d), from = c.log ? c.other : d, label = (o: Opened, f: Fight) => `${o === d ? name(f.boss) : o.log.names.get(f.boss) ?? f.boss} · ${clock(f.start).slice(0, 5)}${o.log.hasSeconds ? ` · ${span(f.secs)}` : ''} · ${short(f.damage)}`;
   const pickLog = async (id: string) => {
@@ -744,6 +765,120 @@ function compareText(d: Data): string | null {
     ...lines(r.a, r.b, d.cmp.measure).map(x => `${who(x.id)}: ${pair(show(x.a), show(x.b), changeText(x.change))}`)].join('\n');
 }
 
+/* ---------- debuffs and charms ---------- */
+/** Everything the two windows and the exports show. */
+function effectData(d: Data) {
+  const hits: HpEvent[] = [], mine: HpEvent[] = [];
+  // The "boss" stays in: in a normal hunt it is only the creature that took the most damage, and that one can have a charm.
+  tally(view.ev, 'dmg', { ...context(d), target: 'all' }, (who, e) => { hits.push(e); if (who === YOU) mine.push(e); });
+  const players = charmHits(hits), casters = players.filter(p => p.charms.length);
+  const who = casters.find(p => p.id === d.charmWho) ?? casters[0];
+  const f = d.fights[d.sel.fight], range = d.sel.range ?? (f ? [f.start, f.end] : [-Infinity, Infinity]);
+  const procs = procCounts(d.log.procs.filter(p => p.t >= range[0] && p.t <= range[1]).map(p => p.name));
+  const blows: Blows = set.blows ?? DEFAULT_BLOWS;
+  const blown = critsBy(mine).filter(c => c.low.hits || c.savage.hits);
+  return {
+    deb: debuffs(view.ev.map(x => x.e), d.side, d.takes, d.excluded), casters, who, procs, blows, blown,
+    onslaught: players.filter(p => p.onslaught.hits).sort((a, b) => b.onslaught.n - a.onslaught.n),
+  };
+}
+const about = (n: number) => `≈ ${fmt(n)}`;
+/** Both ends of an estimate, or one number when they are the same. */
+const range = ([lo, hi]: [number, number]) => (fmt(lo) === fmt(hi) ? about(lo) : `${about(lo)} to ${fmt(hi)}`);
+const every = (d: Data, n: number) => (d.log.hasSeconds && n > 1 ? `, every ${fmt(view.secs / n)} s on average` : '');
+
+/** The view as labels and values, for copying and the image card. */
+function effectList(d: Data) {
+  const { deb, who, procs, onslaught, blows, blown } = effectData(d), { expose, reductions, shield } = deb;
+  const debuff: string[][] = [], charm: string[][] = [];
+  if (expose.share.hits) debuff.push(['Expose Weakness: damage under it', pct(expose.share.n, deb.dealt)], [`Added by it (estimate, creatures take ${d.takes}%)`, range(expose.added)]);
+  for (const r of reductions) {
+    if (r.share.hits) debuff.push([`${r.source}: damage taken reduced`, pct(r.share.n, deb.taken)], [`${r.source} prevented (estimate)`, about(r.prevented)]);
+    if (r.own.hits) debuff.push([`${r.source} on your team (estimate)`, about(r.lowered)]);
+  }
+  if (shield.players.hits) debuff.push(['Shield spell, hits on players', `${fmt(shield.players.hits)}×, ${fmt(shield.players.n)}`]);
+  if (shield.creatures.hits) debuff.push(['Shield spell, hits on creatures', `${fmt(shield.creatures.hits)}×, ${fmt(shield.creatures.n)}`]);
+  for (const c of who?.charms ?? []) charm.push([`${name(who!.id)}: ${c.name}`, `${fmt(c.n)} (${pct(c.n, who!.total)}), ${fmt(c.hits)}×`]);
+  for (const p of procs) charm.push([p.name, `${fmt(p.n)}×${every(d, p.n)}`]);
+  for (const p of onslaught) charm.push([`Onslaught, ${name(p.id)}`, `${fmt(p.onslaught.n)}, ${fmt(p.onslaught.hits)}×`]);
+  for (const c of blown) {
+    if (c.low.hits) charm.push([`Low Blow on ${name(c.id)} added (estimate)`, about(lowAdded(c, blows))]);
+    if (c.savage.hits) charm.push([`Savage Blow on ${name(c.id)} added (estimate)`, range(savageAdded(c, blows))]);
+  }
+  const f = d.fights[d.sel.fight], [lo, hi] = bounds(d);
+  const blocks = [{ head: 'Debuffs', rows: debuff.length ? debuff : [['No debuffs', '']] }, { head: 'Charms and procs', rows: charm.length ? charm : [['None seen', '']] }];
+  return { title: `${f ? name(f.boss) : 'Whole log'}, ${clock(lo)}–${clock(hi)}`, blocks };
+}
+
+function numberField(label: string, f: string, value: number, min: number, max: number, use: (v: number) => void) {
+  return h('label', {}, `${label} `, h('input', { type: 'number', class: 'num', min, max, value, 'data-f': f, onchange: (e: Event) => {
+    const v = parseFloat((e.target as HTMLInputElement).value);
+    use(Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : value);
+    render();
+  } }), ' %');
+}
+
+function effectWins(d: Data): Node[] {
+  const { deb, casters, who, procs, onslaught, blows, blown } = effectData(d), { expose, reductions, shield } = deb;
+  const box = (title: string, ...kids: (Node | false)[]) => h('section', { class: 'win', 'aria-label': title }, h('div', { class: 'title' }, h('strong', {}, title)), h('div', { class: 'body' }, ...kids));
+  const fact = (text: string) => h('p', { class: 'facts' }, text), note = (text: string) => h('p', { class: 'dim pad' }, text);
+  const shareBar = (label: string, n: number, total: number, tint: string) => h('div', { class: 'bar', style: `--c:${tint};--w:${(total ? (100 * n) / total : 0).toFixed(2)}%` },
+    h('span', { class: 'who' }, label), h('span', { class: 'val' }, pct(n, total), h('small', {}, ` (${fmt(n)} of ${fmt(total)})`)));
+
+  const left: Node[] = [];
+  if (expose.share.hits) left.push(
+    h('h3', {}, 'Expose Weakness'),
+    shareBar('Team damage under it', expose.share.n, deb.dealt, PALETTE[0]),
+    fact(`${plural(expose.share.hits, 'hit')}. It added ${range(expose.added)} damage (estimate).`),
+    h('p', { class: 'facts' }, numberField('Creatures take', 'takes', d.takes, 1, 300, v => { d.takes = v; }), ' damage'),
+    note(`The log does not say if the pierce was ${EXPOSE_POINTS[0]}% or ${EXPOSE_POINTS[1]}%, so this is a range. Nor does it say how sensitive a creature is: ${d.takes}% becomes ${[...new Set(EXPOSE_POINTS.map(p => `${exposed(d.takes, p)}%`))].join(' to ')}. The gain is larger on resistant creatures. Charm damage gets none.`),
+    h('h3', {}, 'Share of damage under it, by creature'),
+    ...expose.creatures.map(c => shareBar(name(c.id), c.n, c.total, CREATURE)));
+  for (const r of reductions) {
+    left.push(h('h3', {}, r.source));
+    if (r.share.hits) left.push(
+      shareBar('Damage taken that was reduced', r.share.n, deb.taken, PALETTE[2]),
+      fact(`${plural(r.share.hits, 'hit')}. It prevented ${about(r.prevented)} damage (estimate, from the percent in the log).`));
+    if (r.own.hits) left.push(fact(`On your team: its damage was lowered by about ${fmt(r.lowered)} (${plural(r.own.hits, 'hit')}).`));
+  }
+  if (shield.players.hits || shield.creatures.hits) left.push(h('h3', {}, 'Shield spell'),
+    ...([['players', shield.players], ['creatures', shield.creatures]] as const).filter(([, s]) => s.hits)
+      .map(([on, s]) => fact(`On ${on}: ${plural(s.hits, 'hit')}, ${fmt(s.n)} damage came through under it.`)));
+  if (!left.length) left.push(h('p', { class: 'none' }, 'No debuffs in the selected range.'));
+
+  const right: Node[] = [h('h3', {}, 'Charms seen in the log')];
+  if (!who) { if (!blown.length) right.push(h('p', { class: 'none' }, 'No charms in the selected range.')); }
+  else {
+    const scale = { total: who.total, rows: who.charms };
+    right.push(h('p', { class: 'facts' }, h('label', {}, 'Player ', h('select', { 'data-f': 'charmwho', onchange: (e: Event) => { d.charmWho = (e.target as HTMLSelectElement).value; render(); } },
+      ...casters.map(p => h('option', { value: p.id, selected: p.id === who.id }, name(p.id)))))),
+      ...who.charms.map(c => bar(c, scale, { label: c.name, color: color(who.id), note: `${fmt(c.hits)}×, average ${fmt(c.n / c.hits)}` })));
+  }
+  if (procs.length) right.push(h('h3', {}, `Procs of ${name(YOU)}`),
+    h('ul', { class: 'tags' }, ...procs.map(p => h('li', {}, h('span', {}, p.name), h('b', {}, `${fmt(p.n)}×${every(d, p.n)}`)))));
+  if (onslaught.length) {
+    const scale = { total: onslaught.reduce((s, p) => s + p.onslaught.n, 0), rows: onslaught.map(p => p.onslaught) };
+    right.push(h('h3', {}, 'Onslaught hits'), ...onslaught.map(p => bar(p.onslaught, scale, { label: name(p.id), color: color(p.id), note: `${fmt(p.onslaught.hits)}×` })));
+  }
+  if (blown.length) {
+    const set_ = (next: Partial<Blows>) => { set.blows = { ...blows, ...next }; save(); }, savage = blown.some(c => c.savage.hits);
+    right.push(h('h3', {}, `Low Blow and Savage Blow of ${name(YOU)}`),
+      ...blown.flatMap(c => {
+        const chance = (n: number) => `${((100 * n) / c.hits).toFixed(1)}%`;
+        return [
+          c.low.hits && fact(`${name(c.id)}: Low Blow caused ${fmt(c.low.hits)} of ${plural(c.crits, 'critical hit')} and added ${about(lowAdded(c, blows))} damage (estimate). Critical chance ${chance(c.crits)}, without the charm ${chance(c.crits - c.low.hits)}.`),
+          c.savage.hits && fact(`${name(c.id)}: Savage Blow made ${plural(c.savage.hits, 'critical hit')} stronger and added ${range(savageAdded(c, blows))} damage (estimate).${c.strength ? ` An average critical hit did ${Math.round(100 * c.strength)}% of a normal one.` : ''}`),
+        ].filter(x => x !== 0);
+      }),
+      h('p', { class: 'facts own' },
+        numberField('Critical extra damage without the charm', 'extra', blows.extra, 1, 1000, v => set_({ extra: v })),
+        savage && h('label', {}, 'Savage Blow ', h('select', { 'data-f': 'savage', onchange: (e: Event) => { set_({ savage: +(e.target as HTMLSelectElement).value as Blows['savage'] }); render(); } },
+          ...[0, 1, 2, 3].map(l => h('option', { value: l, selected: l === blows.savage }, l ? `level ${l}` : 'level not known'))))),
+      ...(savage ? [note(`With +${blows.extra}%, a critical hit under Savage Blow should do ${SAVAGE_POINTS.map((p, i) => `${100 + blows.extra + p}% (level ${i + 1})`).join(', ')} of a normal hit. The log does not say the level.`)] : []));
+  }
+  return [box('Debuffs', ...left), box('Charms and procs', ...right)];
+}
+
 /* ---------- timeline ---------- */
 function bounds(d: Data): [number, number] {
   return d.sel.range ?? (view.ev.length ? [view.ev[0].e.t, view.ev.at(-1)!.e.t] : [0, 0]);
@@ -776,9 +911,27 @@ function timeline(d: Data) {
       h('span', { class: 'grow' }),
       field('From', lo, t => range(t, hi)), field('To', hi, t => range(lo, t)),
       h('button', { class: 'btn', 'data-f': 'full', disabled: !d.sel.range, onclick: () => { d.sel.range = null; render('chart'); } }, d.sel.fight < 0 ? 'Whole log' : 'Whole fight')),
+    ...phaseRow(d),
     h('div', { class: 'chart' }),
-    h('p', { class: 'dim pad' }, 'Drag across the chart to count only that part.'));
+    h('p', { class: 'dim pad' }, 'Drag across the chart to count only that part.', view.phases.length > 0 && ` ${PHASE_NOTE}`));
 }
+const PHASE_NOTE = 'Phases are an estimate: they are not in the log, but worked out from which creature the team hits.';
+/** A button for each phase. It selects the phase as a drag would; pressed again, it goes back to the whole fight. */
+function phaseRow(d: Data): Node[] {
+  const { phases } = view, title = (p: Phase) => (p.kind === 'boss' ? p.foes.map(id => name(id)) : []), brief = shortNames(phases.flatMap(title));
+  if (!phases.length) return [];
+  return [h('div', { class: 'phases', role: 'group', 'aria-label': 'Phases' }, h('span', { class: 'dim', title: PHASE_NOTE }, '≈ Phases'), ...phases.map((p, i) => {
+    const on = d.sel.range?.[0] === p.from && d.sel.range[1] === p.to;
+    const text = p.kind === 'boss' ? title(p).map(n => brief.get(n)).join(' + ') : p.kind === 'adds' ? 'Adds' : 'Break';
+    return h('button', {
+      'aria-pressed': String(on), 'data-f': `phase${i}`,
+      title: [`${clock(p.from)}–${clock(p.to)}`, p.foes.length ? `Mostly hit: ${p.foes.map(id => name(id)).join(', ')}` : 'The team hit nothing', p.healed && 'Starts with a heal to full', on && 'Press again for the whole fight'].filter(Boolean).join('\n'),
+      onclick: () => { d.sel.range = on ? null : [p.from, p.to]; render(); },
+    }, text, h('small', {}, ` ${span(p.to - p.from + 1)}`));
+  }))];
+}
+/** Where a new phase begins. */
+const phaseCuts = () => view.phases.slice(1).map(p => p.from);
 function paintTimeline(d: Data) {
   const box = $('.chart');
   pointChart = () => {};
@@ -794,7 +947,7 @@ function paintTimeline(d: Data) {
       events: list.filter(e => (d.spell.get(e)?.words ?? null) === r.words),
     }));
     const left = $('.rot') ? gutter(box.clientWidth) : undefined;
-    pointChart = drawTimeline(box, { lo, hi, unit: 'DPS', fine: true, layers, hp, hpName, boss, left, onHover: pointRotation }, select);
+    pointChart = drawTimeline(box, { lo, hi, unit: 'DPS', fine: true, layers, hp, hpName, boss, cuts: phaseCuts(), left, onHover: pointRotation }, select);
     return;
   }
   const metric = d.tab === STEAL_TAB ? 'steal' : d.chart;
@@ -804,13 +957,13 @@ function paintTimeline(d: Data) {
   drawTimeline(box, {
     lo, hi, unit: METRICS[metric].unit, fine: d.log.hasSeconds,
     layers: order.map(r => ({ name: name(r.id, metric), color: color(r.id), events: hits.get(r.id)! })),
-    hp, hpName, boss,
+    hp, hpName, boss, cuts: phaseCuts(),
   }, select);
 }
 
 function tabs(d: Data) {
   const b = (i: number, text: string) => h('button', { 'aria-pressed': String(d.tab === i), 'data-f': `tab${i}`, onclick: () => { d.tab = i; render(); scrollTo(0, 0); } }, text);
-  return h('nav', { class: 'tabs', 'aria-label': 'View' }, b(0, METRICS[d.wins[0].metric].name), b(1, METRICS[d.wins[1].metric].name), b(2, 'Timeline'), b(STEAL_TAB, 'Lifesteal'), b(SPELL_TAB, 'Spells'), b(COMPARE_TAB, 'Compare'));
+  return h('nav', { class: 'tabs', 'aria-label': 'View' }, b(0, METRICS[d.wins[0].metric].name), b(1, METRICS[d.wins[1].metric].name), b(2, 'Timeline'), b(STEAL_TAB, 'Lifesteal'), b(SPELL_TAB, 'Spells'), b(COMPARE_TAB, 'Compare'), b(EFFECT_TAB, 'Effects'));
 }
 /** The same choice on a wide screen. */
 function views(d: Data) {
@@ -818,16 +971,21 @@ function views(d: Data) {
   const b = (tab: number, pressed: boolean, f: string, ...text: (string | Node | false)[]) =>
     h('button', { 'aria-pressed': String(pressed), 'data-f': f, onclick: () => { d.tab = tab; render(); } }, ...text);
   return h('nav', { class: 'views', 'aria-label': 'View' }, b(0, d.tab < STEAL_TAB, 'vmain', 'Damage and healing'), b(STEAL_TAB, d.tab === STEAL_TAB, 'vsteal', METRICS.steal.name, n > 0 && h('small', {}, ` ${short(n)}`)),
-    b(SPELL_TAB, d.tab === SPELL_TAB, 'vspell', 'Damage by spell'), b(COMPARE_TAB, d.tab === COMPARE_TAB, 'vcompare', 'Compare'));
+    b(SPELL_TAB, d.tab === SPELL_TAB, 'vspell', 'Damage by spell'), b(COMPARE_TAB, d.tab === COMPARE_TAB, 'vcompare', 'Compare'),
+    b(EFFECT_TAB, d.tab === EFFECT_TAB, 'veffect', 'Debuffs and charms'));
 }
 function footer(d: Data) {
   const odd = d.log.odd.length, text = `${plural(d.log.lines, 'line')}, ${fmt(odd)} with hitpoints not recognised`;
+  const room = d.log.room;
   return h('footer', {},
     odd && !set.hidden ? h('details', {}, h('summary', {}, text), h('pre', {}, d.log.odd.slice(0, 50).join('\n'))) : h('span', {}, text),
+    ...(room.length ? [h('span', { title: 'Bakragore, Vemiath, Chagorz: the room blows up the summons every 90 seconds. Nobody did that damage.' },
+      `Not counted: ${fmt(room.reduce((s, e) => s + e.n, 0))} damage to summons by the room (${room.length}×)`)] : []),
     h('label', { title: 'This many seconds without a hit end a fight' }, 'Gap between fights ', h('input', { type: 'number', min: 5, max: 60, value: set.gap, 'data-f': 'gap', onchange: (e: Event) => {
       set.gap = Math.max(5, Math.min(60, Math.round(+(e.target as HTMLInputElement).value) || 10)); save(); reanalyse(d); render();
     } }), ' s'),
-    !set.hidden && h('label', {}, 'Log recorded by ', h('input', { value: set.owner, placeholder: 'Your character', maxlength: 40, 'data-f': 'owner', onchange: (e: Event) => { set.owner = (e.target as HTMLInputElement).value.trim(); save(); render(); } })));
+    !set.hidden && h('label', {}, 'Log recorded by ', h('input', { value: set.owner, placeholder: 'Your character', maxlength: 40, 'data-f': 'owner', onchange: (e: Event) => { set.owner = (e.target as HTMLInputElement).value.trim(); save(); render(); } })),
+    sourceLink());
 }
 
 /* ---------- tooltip on bars ---------- */
@@ -892,6 +1050,7 @@ function shot(d: Data): Shot {
       ...(who === null ? [] : [{ head: `${name(who)}, damage by spell${note}`, unit: 'DPS', secs, total: list.reduce((s, e) => s + e.n, 0), rows: spellRows(d, list), foot: pace ? paceText(pace) : '' }]),
     ] };
   }
+  if (d.tab === EFFECT_TAB) return { listing: effectList(d) };
   const c = d.tab === COMPARE_TAB && compared(d);
   if (c) {
     const [label, unit] = MEASURES[d.cmp.measure], who = namer(d, c.other), show = (n: number | null) => (n === null ? '–' : fmt(n));
@@ -928,6 +1087,10 @@ function report(d: Data) {
     return out.join('\n');
   }
   if (d.tab === COMPARE_TAB) return compareText(d) ?? out.join('\n');
+  if (d.tab === EFFECT_TAB) {
+    for (const b of effectList(d).blocks) out.push('', `${b.head}:`, ...b.rows.map(([x, y]) => `${x}: ${y}`));
+    return out.join('\n');
+  }
   d.wins.forEach((w, i) => {
     const t = view.tallies[i];
     out.push('', `${METRICS[w.metric].name}${w.metric === 'dmg' ? target : ''}: ${fmt(t.total)}`);
@@ -958,7 +1121,7 @@ function standalone(d: Data): string {
   const keep = <T>(rows: Iterable<[Id, T]>) => Object.fromEntries([...rows].filter(([id]) => d.log.names.has(id)).map(([id, v]) => [rename(id), v]));
   const content: Preload = {
     log: set.hidden ? anonymiseLog(d.raw, d.alias) : d.raw,
-    settings: { owner: set.hidden ? '' : set.owner, roles: keep(Object.entries(set.roles)), sides: keep(d.side), bosses: Object.fromEntries(d.fights.filter(f => f.boss !== f.auto).map(f => [f.auto, f.boss])), hidden: set.hidden, gap: set.gap, remember: false },
+    settings: { owner: set.hidden ? '' : set.owner, roles: keep(Object.entries(set.roles)), sides: keep(d.side), bosses: Object.fromEntries(d.fights.filter(f => f.boss !== f.auto).map(f => [f.auto, f.boss])), blows: set.blows, hidden: set.hidden, gap: set.gap, remember: false },
     excluded: [...d.excluded],
     casts: d.casts.flatMap(c => { const by = c.by === YOU || !set.hidden ? c.by : d.alias.get(c.by)?.toLowerCase(); return by ? [{ ...c, by }] : []; }),
   };

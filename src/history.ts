@@ -2,10 +2,13 @@
  * The last logs a visitor opened, kept in this browser only (IndexedDB), packed with gzip.
  * Every function fails quietly: where storage is blocked the app simply has no history.
  */
+import { messages } from './saves';
 import type { Cast } from './spells';
 
 export interface HistoryItem { id: string; at: number; title: string; fights: number; lines: number }
-interface Stored extends HistoryItem { gz: boolean; data: Blob | string; casts?: Cast[] } // casts: from a Local Chat, see spells.ts
+// mark: enough to rule out most logs without unpacking them. Entries from before it existed get one when first looked at.
+interface Mark { count: number; first: string; all: string }
+interface Stored extends HistoryItem { gz: boolean; data: Blob | string; casts?: Cast[]; mark?: Mark } // casts: from a Local Chat, see spells.ts
 
 export const KEEP = 10;
 const DB = 'tibialogs', STORE = 'logs';
@@ -55,15 +58,40 @@ const inTurn = (job: () => Promise<void>): Promise<void> => {
   return p;
 };
 
-/** casts left out: keep the ones already stored for this log. An empty list removes them. */
-export const remember = (text: string, about: { title: string; fights: number; lines: number }, casts?: Cast[]): Promise<void> =>
-  inTurn(async () => {
-    const id = fingerprint(text);
-    casts ??= ((await done((await store('readonly')).get(id))) as Stored | undefined)?.casts;
-    const rec: Stored = { id, at: Date.now(), ...about, ...(await pack(text)), casts };
+const markOf = (lines: string[]): Mark => ({ count: lines.length, first: fingerprint(lines[0] ?? ''), all: fingerprint(lines.join('\n')) });
+const startsWith = (long: string[], short: string[]) => short.length > 0 && short.every((l, i) => l === long[i]);
+
+/** Stored logs that are an earlier state of this one (older), or already hold all of it (longer). */
+async function related(lines: string[]) {
+  const older: Stored[] = [], longer: Stored[] = [], first = fingerprint(lines[0] ?? '');
+  for (const r of (await done((await store('readonly')).getAll())) as Stored[]) {
+    const m = r.mark;
+    if (m && (m.first !== first || (m.count <= lines.length && fingerprint(lines.slice(0, m.count).join('\n')) !== m.all))) continue;
+    const had = messages(await unpack(r));
+    if (!m) { r.mark = markOf(had); await done((await store('readwrite')).put(r)); }
+    if (had.length > lines.length) { if (startsWith(had, lines)) longer.push(r); }
+    else if (startsWith(lines, had)) older.push(r);
+  }
+  const newest = (a: Stored, b: Stored) => b.mark!.count - a.mark!.count || b.at - a.at;
+  return { older: older.sort(newest), longer: longer.sort(newest) };
+}
+
+/**
+ * A log that continues a stored one takes its place, and an older save of a stored log does not replace it.
+ * casts left out: keep the ones already stored for this log. An empty list removes them. Resolves to the id it is kept under.
+ */
+export const remember = (text: string, about: { title: string; fights: number; lines: number }, casts?: Cast[]): Promise<string | undefined> => {
+  let id: string | undefined;
+  return inTurn(async () => {
+    const lines = messages(text), { older, longer } = await related(lines), kept = longer[0];
+    casts ??= [kept, ...older].find(r => r?.casts?.length)?.casts;
+    const rec: Stored = kept ? { ...kept, at: Date.now(), casts } : { id: fingerprint(text), at: Date.now(), ...about, ...(await pack(text)), casts, mark: markOf(lines) };
     await done((await store('readwrite')).put(rec));
+    id = rec.id;
+    for (const old of older) if (old.id !== id) await done((await store('readwrite')).delete(old.id));
     for (const old of (await list()).slice(KEEP)) await done((await store('readwrite')).delete(old.id));
-  });
+  }).then(() => id);
+};
 
 export async function read(id: string): Promise<{ text: string; casts: Cast[] } | null> {
   try {

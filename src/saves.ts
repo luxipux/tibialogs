@@ -3,6 +3,9 @@
 
 const HEAD = /^\s*Channel .+ saved (\w{3} \w{3} \d{1,2} \d\d:\d\d:\d\d \d{4})\s*$/;
 
+/** The messages alone, without blank lines and the date lines, which change on every save. */
+export const messages = (text: string) => text.split(/\r?\n/).filter(l => l.trim() && !HEAD.test(l));
+
 /** How many lines at the end of a are also the start of b (Knuth-Morris-Pratt, so long logs stay fast). */
 function overlap(a: string[], b: string[]): number {
   if (!b.length) return 0;

@@ -3,12 +3,13 @@ import { h, short } from './dom';
 import { clean, PAGE_URL, type Section, type Shot } from './share';
 
 export const WIDTH = 1200, HEIGHT = 630;
-const TOP = 6, TOP_GRID = 8;
+const TOP = 6, TOP_GRID = 8, TOP_LIST = 9;
 
 export interface Column { head: string; rows: { name: string; value: string; frac: number }[]; more: number; heals: boolean }
 /** A table of a comparison. The first row has the headings. */
 export interface Grid { rows: string[][]; more: number }
-export interface CardModel { title: string; subtitle: string; columns: Column[]; grids: Grid[]; worst: string; foot: string; link: string }
+export interface List { head: string; rows: string[][]; more: number }
+export interface CardModel { title: string; subtitle: string; columns: Column[]; grids: Grid[]; lists?: List[]; worst: string; foot: string; link: string }
 
 const link = PAGE_URL.replace(/^https:\/\/|\/$/g, '');
 
@@ -18,6 +19,10 @@ export function cardModel(shot: Shot): CardModel {
     const grid = (first: string, rows: string[][]): Grid =>
       ({ rows: [[first, 'This', 'Other', 'Change'], ...rows.slice(0, TOP_GRID)].map(r => r.map(clean)), more: Math.max(0, rows.length - TOP_GRID) });
     return { title: clean(title), subtitle: 'This fight vs the other one', columns: [], grids: [grid('', totals), grid(head, players)], worst: '', foot: '', link };
+  }
+  if ('listing' in shot) {
+    const lists = shot.listing.blocks.map(b => ({ head: clean(b.head), rows: b.rows.slice(0, TOP_LIST).map(r => r.map(clean)), more: Math.max(0, b.rows.length - TOP_LIST) }));
+    return { title: clean(shot.listing.title), subtitle: 'Debuffs, charms and procs', columns: [], grids: [], lists, worst: '', foot: '', link };
   }
   const { fight: s, sections } = shot;
   const column = (t: Section): Column => {
@@ -93,6 +98,19 @@ export function drawCard(canvas: HTMLCanvasElement, m: CardModel) {
     });
     if (t.more) text(`+${t.more} more`, x + 12, 164 + t.rows.length * 42 + 20, 20, 540, '#a3a7a9');
     if (t.rows.length === 1) text('Nothing', x + 12, 232, 20, 540, '#a3a7a9');
+  });
+  m.lists?.forEach((l, i) => {
+    const x = 48 + i * 564;
+    text(l.head, x, 176, 26, 540, '#f0c869', 600, 'left', 18);
+    l.rows.forEach(([name, value], k) => {
+      const y = 190 + k * 39;
+      box(x, y, 540, 34, '#1f2327');
+      g.font = `400 20px ${FONT}`;
+      const w = Math.min(260, g.measureText(value).width);
+      text(name, x + 12, y + 24, 20, 540 - w - 36, '#fff', 600, 'left', 15);
+      text(value, x + 530, y + 24, 20, 260, '#fff', 400, 'right', 14);
+    });
+    if (l.more) text(`+${l.more} more`, x + 12, 190 + l.rows.length * 39 + 20, 18, 540, '#a3a7a9');
   });
   text(m.foot, 48, 592, 24, 760, '#a3a7a9', 400, 'left', 16);
   text(m.worst, 48, 592, 26, 760, '#f08a78');

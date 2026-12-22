@@ -1,3 +1,4 @@
+import type { Blows } from './effects';
 import type { Id, Side } from './parser';
 import type { Cast } from './spells';
 
@@ -10,6 +11,7 @@ export interface Settings {
   roles: Record<Id, Role>;
   sides: Record<Id, Side>; // corrections made by the user
   bosses?: Record<Id, Id>; // the boss the user chose, by the one the tool would take
+  blows?: Blows; // the character's critical extra damage and the level of Savage Blow
   hidden: boolean;
   gap: number;
   remember: boolean; // keep the last logs in this browser, see history.ts

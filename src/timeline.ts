@@ -7,6 +7,7 @@ export interface TimelineData {
   hp: { t: number; v: number }[]; // missing hitpoints of one player, whole log
   hpName: string;
   boss?: { name: string; max: number; start: number; pts: { t: number; v: number }[] }; // hitpoints it has left, whole fight
+  cuts?: number[]; // where a phase begins
   fine: boolean; // false when the log has no seconds
   left?: number; // room for the labels on the left
   onHover?: (t: number | null) => void; // the time under the pointer
@@ -111,6 +112,8 @@ export function drawTimeline(box: HTMLElement, d: TimelineData, onRange: (a: num
     for (let i = 0; i < n; i++) life += `L${x(i).toFixed(1)},${yBoss(rest[i]).toFixed(1)}H${x(i + 1).toFixed(1)}`;
     s('path', { d: life + `V${y3 + H3}z`, class: 'boss' }, svg);
   }
+
+  for (const t of d.cuts ?? []) if (t > d.lo && t <= d.hi) s('line', { x1: x((t - d.lo) / b), x2: x((t - d.lo) / b), y1: TOP, y2: H - AXIS, class: 'phase' }, svg);
 
   const cur = s('rect', { class: 'cur', y: TOP, height: H1 + GAP + H2 + HB, width: Math.max(1, band), visibility: 'hidden' }, svg);
   const sel = s('rect', { class: 'sel', y: TOP, height: H1 + GAP + H2 + HB, visibility: 'hidden' }, svg);
