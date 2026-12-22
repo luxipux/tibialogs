@@ -155,23 +155,52 @@ describe('Copy for Discord', () => {
 describe('boss and rotation', () => {
   const show = (log: string, chat = '') => { $<HTMLTextAreaElement>('#log').value = log; $<HTMLTextAreaElement>('#chat').value = chat; button('Show results').click(); };
   const boss = () => $<HTMLSelectElement>('[data-f=boss]');
+  // happy-dom reports the wrong value for a select with three or more options, so read the mark itself.
+  const chosen = () => boss().querySelector('option[selected]')!.getAttribute('value') ?? boss().querySelector<HTMLOptionElement>('option[selected]')!.value;
   const pick = (value: string) => { boss().value = value; boss().dispatchEvent(new Event('change')); };
-  const TWO = `${LOG}\n20:00:06 A shell loses 50 hitpoints due to your attack.`;
+  const NAMED = LOG.replaceAll('A dragon', 'Dragon'), TWO = `${NAMED}\n20:00:06 Shell loses 50 hitpoints due to your attack.`;
 
   it('lets the user choose the boss and remembers it for the next log', () => {
     show(TWO);
-    expect([...boss().options].map(o => o.textContent)).toEqual([expect.stringMatching(/dragon · 300/i), expect.stringMatching(/shell · 50/i)]);
+    expect([...boss().options].map(o => o.textContent)).toEqual(['none, a hunt', expect.stringMatching(/dragon · 300/i), expect.stringMatching(/shell · 50/i)]);
     pick('shell');
     expect($('.fight').textContent).toMatch(/shell/i);
     $('[data-f="0tboss"]').click();
     expect($('.win .sum').textContent).toMatch(/^50/);
     button('Another log').click();
     show(TWO);
-    expect(boss().value).toBe('shell');
+    expect(chosen()).toBe('shell');
     pick('dragon');
     expect(JSON.parse(localStorage.getItem('who-hit-what')!).bosses).toEqual({});
   });
-  it('has no choice with one creature', () => { show(LOG); expect(boss()).toBeNull(); });
+  it('has no choice with one boss', () => { show(NAMED); expect(boss()).toBeNull(); });
+  it('takes common creatures as a hunt, without boss hitpoints', () => {
+    const hunt = `${LOG}\n20:00:06 A shell loses 50 hitpoints due to your attack.`;
+    show(hunt);
+    expect(chosen()).toBe('');
+    expect($('.fight').textContent).toMatch(/Hunt: Dragon/);
+    expect($('.bosshp')).toBeNull();
+    expect($('[data-f="0tboss"]')).toBeNull();
+    const foe = $<HTMLSelectElement>('[data-f="0foe"]');
+    expect([...foe.options].map(o => o.textContent)).toEqual(['All creatures', 'Dragon', 'Shell']);
+    foe.value = 'shell'; foe.dispatchEvent(new Event('change'));
+    expect($('.win .sum').textContent).toMatch(/^50/);
+    pick('dragon'); // the user can still call it a boss, and the choice is remembered
+    expect($('.bosshp')).toBeTruthy();
+    button('Another log').click();
+    show(hunt);
+    expect(chosen()).toBe('dragon');
+    pick('');
+    expect(JSON.parse(localStorage.getItem('who-hit-what')!).bosses).toEqual({});
+  });
+  it('lets the user call a boss fight a hunt', () => {
+    show(TWO);
+    $('[data-f="0tboss"]').click();
+    pick('');
+    expect($('.bosshp')).toBeNull();
+    expect($('.win .sum').textContent).toMatch(/^350/); // not stuck on "boss"
+    expect(JSON.parse(localStorage.getItem('who-hit-what')!).bosses).toEqual({ dragon: '' });
+  });
   it('draws a row for each spell, and picks a player from the team rows', async () => {
     show(`${LOG}\n20:00:07 A dragon loses 10 hitpoints due to an attack by Testowa Osoba.`, `${CHAT}\n20:00:07 Testowa Osoba [300]: exori gran\n20:00:09 Testowa Osoba [300]: exori gran`);
     await vi.waitFor(() => expect($('.rot')).toBeTruthy());

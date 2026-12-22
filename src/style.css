@@ -167,3 +167,4 @@ footer input { color: var(--text); } footer input[type=number] { width: 52px; } 
 .hopen:hover { background: var(--raise); } .hopen small { color: var(--dim); }
 .hnone { margin: 8px 0 0; }
 .demo .seg { gap: 4px; } .demo .seg button { border-left-width: 1px; border-radius: 3px; }
+.title select.foe { min-width: 0; max-width: 150px; }

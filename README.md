@@ -14,6 +14,7 @@ Damage and healing meter for Tibia Server Logs. Runs in your browser and uploads
 - Shows the phases of a fight, if it has clear ones, as dividers on the timeline and one button each, for example "Adds 0:48".
 - Shows a player's worst moment: the ten seconds before their lowest point.
 - Takes the creature that lost the most hitpoints as the boss, and lets you choose another one next to the fight. The choice is remembered for the next logs.
+- Sees a hunt: when the creature that took the most is a common one ("a" or "an" in the log), there is no boss and no boss hitpoints, and you can pick one creature to count. Choose "none, a hunt" or a creature next to "Boss" if the tool got it wrong.
 - Estimates the boss's hitpoints (damage it took minus what it healed) and draws them falling over the fight. The number is a lower bound.
 - Keeps your last 10 logs in this browser, so you can open them again.
 - **Lifesteal healing** tab: which hits healed the boss, and what share of each hit came back.

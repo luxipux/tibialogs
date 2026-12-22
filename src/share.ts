@@ -31,7 +31,7 @@ export function summarise({ log, ctx, sel, players, boss }: Source, name: (id: I
   const secs = log.hasSeconds && ev.length ? seconds(ctx.fights, sel) : null;
   const part = sel.range ? `${time(sel.range[0])}–${time(sel.range[1])}` : '';
   return {
-    title: [fight ? name(fight.boss) : 'Whole log', part].filter(Boolean).join(', '),
+    title: [fight ? (fight.hunt ? 'Hunt: ' : '') + name(fight.boss) : 'Whole log', part].filter(Boolean).join(', '),
     time: secs !== null ? span(secs) : ev.length ? time(ev[0].e.t) : '',
     secs,
     boss: boss && { name: name(boss.id), max: boss.max },

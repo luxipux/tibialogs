@@ -1,7 +1,7 @@
 import './style.css';
 import { anonymiseLog } from './anon';
 import { clock, fmt, h, pct, plural, short, span } from './dom';
-import {
+import { HUNT,
   aliases, bossHp, classify, findFights, latestFight, missingHp, playersByActivity, potionsUsed, seconds, select, stealRate, steals, tally, twoSided, worstMoment,
   type BossHp, type Context, type Fight, type Indexed, type Metric, type Row, type Selection, type Sides, type Tally, type Target,
 } from './model';
@@ -91,7 +91,7 @@ function pickFight(d: Data, fight: number) {
   d.sel = { fight, range: null };
   d.thief = null;
   if (!d.cmp.log) d.cmp.fight = null; // a fight picked from another log stays
-  if (typeof d.target === 'object') d.target = 'all';
+  if (typeof d.target === 'object' || huntOnly(d)) d.target = 'all';
   for (const w of d.wins) { w.open = null; w.worst = false; }
   // Below the chart: the player who was closest to the edge in this fight.
   const ev = select(d.log, d.fights, d.sel);
@@ -107,13 +107,17 @@ function reanalyse(d: Data) {
   if (at !== undefined && d.sel.fight < 0) pickFight(d, latestFight(d.fights));
 }
 
+/** No boss in what is selected, so there is nothing to split into boss and others. */
+const huntOnly = (d: Data) => (d.fights[d.sel.fight] ? [d.fights[d.sel.fight]] : d.fights).every(f => f.hunt);
+
 /** The user says who the boss was. Remembered for every fight in which the tool would take the same wrong one. */
 function pickBoss(d: Data, id: Id) {
-  const { auto } = d.fights[d.sel.fight], fight = d.cmp.fight, { [auto]: _, ...rest } = set.bosses ?? {};
-  set.bosses = id === auto ? rest : { ...rest, [auto]: id };
+  const { auto, usual } = d.fights[d.sel.fight], fight = d.cmp.fight, { [auto]: _, ...rest } = set.bosses ?? {};
+  set.bosses = id === usual ? rest : { ...rest, [auto]: id };
   save();
   analyse(d);
   d.cmp.fight = fight;
+  if (huntOnly(d) && typeof d.target === 'string') d.target = 'all';
   render();
 }
 
@@ -123,6 +127,7 @@ function name(id: Id | null, metric: Metric = 'dmg'): string {
   if (id === YOU) return (!set.hidden && set.owner) || 'You';
   return (set.hidden && data!.alias.get(id)) || data!.log.names.get(id) || id;
 }
+const fightName = (f: Fight) => (f.hunt ? 'Hunt: ' : '') + name(f.boss);
 function color(id: Id | null): string {
   if (id === null) return GREY;
   if (data!.side.get(id) === 'creature') return CREATURE;
@@ -196,7 +201,7 @@ function openLog(text: string, chat = ''): string {
 function keep(d: Data, casts?: Cast[]) {
   if (!persist || !set.remember) return;
   const last = d.fights[latestFight(d.fights)];
-  void past.remember(d.raw, { title: last ? name(last.boss) : 'Log', fights: d.fights.length, lines: d.log.lines }, casts).then(id => { d.kept = id; });
+  void past.remember(d.raw, { title: last ? fightName(last) : 'Log', fights: d.fights.length, lines: d.log.lines }, casts).then(id => { d.kept = id; });
 }
 
 /* ---------- Local Chat ---------- */
@@ -303,15 +308,16 @@ const demoBar = () => h('div', { class: 'demo' },
   h('button', { class: 'btn main', 'data-f': 'own', onclick: () => start() }, 'Use your own log'));
 
 function header(d: Data) {
-  const label = (f: Fight) => `${name(f.boss)} · ${clock(f.start).slice(0, 5)}${d.log.hasSeconds ? ` · ${span(f.secs)}` : ''} · ${short(f.damage)}`, now = d.fights[d.sel.fight];
+  const label = (f: Fight) => `${fightName(f)} · ${clock(f.start).slice(0, 5)}${d.log.hasSeconds ? ` · ${span(f.secs)}` : ''} · ${short(f.damage)}`, now = d.fights[d.sel.fight];
   return h('header', {},
     homeLink(), h('strong', { class: 'logo' }, 'tibialogs'),
     h('select', { class: 'fight', 'aria-label': 'Fight', 'data-f': 'fight', onchange: (e: Event) => { pickFight(d, +(e.target as HTMLSelectElement).value); render(); } },
       ...d.fights.map((f, i) => h('option', { value: i, selected: i === d.sel.fight }, label(f))).reverse(),
       h('option', { value: -1, selected: d.sel.fight === -1 }, `Whole log · ${plural(d.fights.length, 'fight')}`)),
-    now && now.foes.length > 1 && h('label', { class: 'bosspick', title: 'Without your choice it is the creature from the start line of the fight, or the one that took the most damage' }, 'Boss ',
+    now && (now.foes.length > 1 || now.usual === HUNT) && h('label', { class: 'bosspick', title: 'Without your choice it is the creature from the start line of the fight, or the one that took the most damage. If that is a common creature, it is a hunt without a boss.' }, 'Boss ',
       h('select', { 'data-f': 'boss', onchange: (e: Event) => pickBoss(d, (e.target as HTMLSelectElement).value) },
-        ...now.foes.map(x => h('option', { value: x.id, selected: x.id === now.boss }, `${name(x.id)} · ${short(x.n)}`)))),
+        h('option', { value: HUNT, selected: now.hunt }, 'none, a hunt'),
+        ...now.foes.map(x => h('option', { value: x.id, selected: !now.hunt && x.id === now.boss }, `${name(x.id)} · ${short(x.n)}`)))),
     h('span', { class: 'grow' }),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', 'data-f': 'hide', checked: set.hidden, onchange: (e: Event) => { set.hidden = (e.target as HTMLInputElement).checked; save(); render(); } }), 'Hide names'),
     h('button', { class: 'btn', 'data-f': 'copy', onclick: () => void copy('[data-f=copy]', report(d)) }, 'Copy results'),
@@ -361,6 +367,11 @@ function win(d: Data, i: 0 | 1) {
 function targetSwitch(d: Data, i: number) {
   const b = (value: 'all' | 'boss' | 'rest', text: string, title: string) =>
     h('button', { 'aria-pressed': String(d.target === value), title, 'data-f': `${i}t${value}`, onclick: () => { d.target = value; render(); } }, text);
+  if (huntOnly(d)) {
+    const foes = [...new Set((d.sel.fight < 0 ? d.fights : [d.fights[d.sel.fight]]).flatMap(f => f.foes).sort((a, b) => b.n - a.n).map(x => x.id))], one = typeof d.target === 'object' ? d.target.id : '';
+    return h('select', { class: 'foe', 'aria-label': 'Target', 'data-f': `${i}foe`, onchange: (e: Event) => { const id = (e.target as HTMLSelectElement).value; d.target = id ? { id } : 'all'; render(); } },
+      h('option', { value: '', selected: !one }, 'All creatures'), ...[...new Set([...foes, ...(one ? [one] : [])])].map(id => h('option', { value: id, selected: id === one }, name(id))));
+  }
   return h('span', { class: 'seg', role: 'group', 'aria-label': 'Target' },
     b('all', 'All', 'All targets'),
     b('boss', 'Boss', d.sel.fight >= 0 ? name(d.fights[d.sel.fight].boss) : 'The main target of each fight'),
@@ -412,7 +423,7 @@ function details(d: Data, w: Win, r: Row, i: number): Node[] {
     out.push(h('h3', {}, 'Spells'), ...spellBars(d, hitsOf(d, id)));
   }
   out.push(h('h3', {}, METRICS[w.metric].parts), ...parts.map(p => {
-    const only = w.metric === 'dmg' && p.id !== null ? () => { d.target = { id: p.id! }; w.open = null; render(`${i}tone`); } : undefined;
+    const only = w.metric === 'dmg' && p.id !== null ? () => { d.target = { id: p.id! }; w.open = null; render(huntOnly(d) ? `${i}foe` : `${i}tone`); } : undefined;
     return bar(p, { total: r.n, rows: parts }, { label: name(p.id, w.metric), color: color(p.id), f: `${i}part${p.id}`, onclick: only, title: only && 'Show everyone who hit this target', note: `${fmt(p.hits)}×` });
   }));
   const list = (title: string, rows: [string, string][]) => { if (rows.length) out.push(h('h3', {}, title), h('ul', { class: 'tags' }, ...rows.map(([a, b]) => h('li', {}, h('span', {}, a), h('b', {}, b))))); };
@@ -715,7 +726,7 @@ function compareWins(d: Data): Node[] {
   if (!c.items) { c.items = []; if (persist && !demo) void past.list().then(x => { c.items = x.filter(i => i.id !== past.fingerprint(d.raw) && i.id !== d.kept); if (data === d && d.tab === COMPARE_TAB && c.items.length) render(); }); }
   if (!c.log && d.fights.length < 2 && !c.items.length) return [box('Compare', head, h('p', { class: 'none' }, demo ? 'There is only one fight in this demo. The Bakragore one has two.' : 'There is only one fight here. Open a log with more fights, or open two logs one after the other: the ones under “Recent logs” can be compared too.'))];
 
-  const result = compared(d), from = c.log ? c.other : d, label = (o: Opened, f: Fight) => `${o === d ? name(f.boss) : o.log.names.get(f.boss) ?? f.boss} · ${clock(f.start).slice(0, 5)}${o.log.hasSeconds ? ` · ${span(f.secs)}` : ''} · ${short(f.damage)}`;
+  const result = compared(d), from = c.log ? c.other : d, label = (o: Opened, f: Fight) => `${f.hunt ? 'Hunt: ' : ''}${o === d ? name(f.boss) : o.log.names.get(f.boss) ?? f.boss} · ${clock(f.start).slice(0, 5)}${o.log.hasSeconds ? ` · ${span(f.secs)}` : ''} · ${short(f.damage)}`;
   const pickLog = async (id: string) => {
     c.log = id; c.other = null; c.fight = null;
     if (id) {
@@ -743,9 +754,9 @@ function compareWins(d: Data): Node[] {
   const show = (n: number | null) => (n === null ? '–' : fmt(n)), list = lines(a, b, c.measure);
   return [
     box('Compare', head, choose, table('', fightRows(result)),
-      a.boss !== b.boss && h('p', { class: 'dim pad' }, 'These are different bosses, so the numbers may say little.'),
+      a.boss !== b.boss && h('p', { class: 'dim pad' }, `These are different ${a.bossLost === null && b.bossLost === null ? 'creatures' : 'bosses'}, so the numbers may say little.`),
       !rate && h('p', { class: 'dim pad' }, 'One of the logs has no seconds, so totals are compared and not values per second.'),
-      h('p', { class: 'dim pad' }, `Whole fights are compared${d.sel.range ? ', not the range picked on the timeline' : ''}. The change is from the other fight to this one. Boss HP is a lower bound.`)),
+      h('p', { class: 'dim pad' }, `Whole fights are compared${d.sel.range ? ', not the range picked on the timeline' : ''}. The change is from the other fight to this one.${a.bossLost === null && b.bossLost === null ? '' : ' Boss HP is a lower bound.'}`)),
     box('Players', [seg, h('span', { class: 'sum' }, h('small', {}, rate ? MEASURES[c.measure][1] : 'totals'))],
       list.length ? table('Player', list.map(r => [h('span', { style: `color:${d.side.get(r.id) ? color(r.id) : GREY}` }, who(r.id)), show(r.a), show(r.b), r.a === null ? 'only in the other' : r.b === null ? 'only in this' : changeText(r.change)]))
         : h('p', { class: 'none' }, 'Nothing in either fight.'),
@@ -753,7 +764,7 @@ function compareWins(d: Data): Node[] {
   ];
 }
 const compareTitle = (d: Data, r: NonNullable<ReturnType<typeof compared>>) =>
-  [[d, d.sel.fight] as const, [r.other, r.fight] as const].map(([o, i]) => { const f = o.fights[i]; return `${o.log.names.get(f.boss) ?? f.boss} ${clock(f.start).slice(0, 5)}`; }).join(' vs ');
+  [[d, d.sel.fight] as const, [r.other, r.fight] as const].map(([o, i]) => { const f = o.fights[i]; return `${f.hunt ? 'Hunt: ' : ''}${o.log.names.get(f.boss) ?? f.boss} ${clock(f.start).slice(0, 5)}`; }).join(' vs ');
 function compareText(d: Data): string | null {
   const r = compared(d);
   if (!r) return null;
@@ -807,7 +818,7 @@ function effectList(d: Data) {
   }
   const f = d.fights[d.sel.fight], [lo, hi] = bounds(d);
   const blocks = [{ head: 'Debuffs', rows: debuff.length ? debuff : [['No debuffs', '']] }, { head: 'Charms and procs', rows: charm.length ? charm : [['None seen', '']] }];
-  return { title: `${f ? name(f.boss) : 'Whole log'}, ${clock(lo)}–${clock(hi)}`, blocks };
+  return { title: `${f ? fightName(f) : 'Whole log'}, ${clock(lo)}–${clock(hi)}`, blocks };
 }
 
 function numberField(label: string, f: string, value: number, min: number, max: number, use: (v: number) => void) {
@@ -1069,7 +1080,7 @@ function nameless<T>(make: () => T): T {
 function report(d: Data) {
   const f = d.fights[d.sel.fight], [lo, hi] = bounds(d), off = [...d.excluded].filter(id => d.both.has(id));
   const note = targetNote(d), target = note && ` ${note}`;
-  const out = [`${f ? name(f.boss) : 'Whole log'}, ${clock(lo)}–${clock(hi)}`];
+  const out = [`${f ? fightName(f) : 'Whole log'}, ${clock(lo)}–${clock(hi)}`];
   if (d.tab === STEAL_TAB) {
     const { thief, thieves, fed } = stealData(d);
     out.push('', `Lifesteal healing: ${fmt(fed.total)}`);
@@ -1121,7 +1132,7 @@ function standalone(d: Data): string {
   const keep = <T>(rows: Iterable<[Id, T]>) => Object.fromEntries([...rows].filter(([id]) => d.log.names.has(id)).map(([id, v]) => [rename(id), v]));
   const content: Preload = {
     log: set.hidden ? anonymiseLog(d.raw, d.alias) : d.raw,
-    settings: { owner: set.hidden ? '' : set.owner, roles: keep(Object.entries(set.roles)), sides: keep(d.side), bosses: Object.fromEntries(d.fights.filter(f => f.boss !== f.auto).map(f => [f.auto, f.boss])), blows: set.blows, hidden: set.hidden, gap: set.gap, remember: false },
+    settings: { owner: set.hidden ? '' : set.owner, roles: keep(Object.entries(set.roles)), sides: keep(d.side), bosses: Object.fromEntries(d.fights.filter(f => (f.hunt ? HUNT : f.boss) !== f.usual).map(f => [f.auto, f.hunt ? HUNT : f.boss])), blows: set.blows, hidden: set.hidden, gap: set.gap, remember: false },
     excluded: [...d.excluded],
     casts: d.casts.flatMap(c => { const by = c.by === YOU || !set.hidden ? c.by : d.alias.get(c.by)?.toLowerCase(); return by ? [{ ...c, by }] : []; }),
   };
@@ -1132,8 +1143,8 @@ function standalone(d: Data): string {
   return '<!doctype html>\n' + page.outerHTML;
 }
 function saveFile() {
-  const d = data!, boss = (d.fights[d.sel.fight] ?? d.fights[latestFight(d.fights)])?.boss;
-  const slug = (boss ? name(boss) : 'tibia').toLowerCase().replace(/['’]/g, '').replace(/[^\p{L}\p{N}]+/gu, '-');
+  const d = data!, f = d.fights[d.sel.fight] ?? d.fights[latestFight(d.fights)];
+  const slug = (f ? fightName(f) : 'tibia').toLowerCase().replace(/['’]/g, '').replace(/[^\p{L}\p{N}]+/gu, '-');
   const now = new Date(), day = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(x => String(x).padStart(2, '0')).join('-');
   const url = URL.createObjectURL(new Blob([standalone(d)], { type: 'text/html' }));
   const a = h('a', { href: url, download: `tibialogs-${slug}-${day}.html` });

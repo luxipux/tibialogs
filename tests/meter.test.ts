@@ -147,7 +147,7 @@ describe('odd cases', () => {
     expect(findFights(log, classify(log))).toEqual([]);
   });
   it('opens the latest fight that matters', () => {
-    const f = (damage: number) => ({ boss: 'x', auto: 'x', foes: [], from: 0, to: 0, start: 0, end: 0, secs: 1, damage });
+    const f = (damage: number) => ({ boss: 'x', auto: 'x', hunt: false, usual: 'x', foes: [], from: 0, to: 0, start: 0, end: 0, secs: 1, damage });
     expect(latestFight([f(1000), f(900), f(5)])).toBe(1);
   });
   it('reads lifesteal with the dot after the tag and takes only the line right above, by the same creature', () => {
