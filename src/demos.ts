@@ -10,4 +10,5 @@ export const DEMOS: Demo[] = [
   { id: 'ferumbras', label: 'Ferumbras', owner: 'Rashid', tab: 0, chat: true, about: 'A fight in phases, with a Local Chat: see Damage by spell, and Debuffs and charms. The players have names of Tibia NPCs.' },
   { id: 'bakragore', label: 'Bakragore', owner: 'Rashid', tab: 5, about: 'Two bosses of one evening, next to each other. The players have names of Tibia NPCs.' },
   { id: 'raubritter', label: 'Raubritter hunt', owner: 'Rashid', tab: 6, about: 'A solo hunt with charms: what Low Blow, Savage Blow and Parry did.' },
+  { id: 'rotten-wasteland', label: 'Rotten Wasteland hunt', owner: 'Rashid', tab: 4, chat: true, about: 'Six minutes of a team hunt in the Soul War, with a Local Chat: damage and targets per cast of each spell. The players have names of Tibia NPCs.' },
 ];

@@ -42,6 +42,13 @@ describe('demo logs', () => {
     expect(log.room.map(e => e.n)).toEqual([85547]);
     expect(log.events.map(e => e.n)).toEqual([3400, 85547, 25000]);
   });
+  it('rotten-wasteland is one hunt of four players with spells', () => {
+    const { log, side, fights } = open('rotten-wasteland'), casts = (JSON.parse(read('rotten-wasteland.casts.json')) as [number, string, string][]).map(([t, by, words]) => ({ t, by, words }));
+    expect(fights.map(f => f.hunt)).toEqual([true]);
+    expect([...side].filter(([, s]) => s === 'player').map(([id]) => id).sort()).toEqual(['gregor', 'marvik', 'muriel', 'you']);
+    expect(casts.filter(c => !MADE_UP.includes(c.by))).toEqual([]);
+    expect(assignSpells(log.events, casts).size).toBeGreaterThan(1000);
+  });
   it('raubritter has charms', () => {
     const mine = open('raubritter').log.events.filter(e => e.k === 'd' && e.by === YOU);
     expect(charmHits(mine)[0].charms.map(c => c.name)).toEqual(['Parry charm']);

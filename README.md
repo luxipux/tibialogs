@@ -2,7 +2,7 @@
 
 Damage and healing meter for Tibia Server Logs. Runs in your browser and uploads nothing.
 
-**[Open the tool](https://luxipux.github.io/tibialogs/)**. It starts with a demo, so you can look around without a log: four real logs with made-up player names, for lifesteal, phases and spells, comparing two fights, and charms.
+**[Open the tool](https://luxipux.github.io/tibialogs/)**. It starts with a demo, so you can look around without a log: five real logs with made-up player names, for lifesteal, phases and spells, comparing two fights, charms, and a team hunt.
 
 ![Damage, healing and a timeline of a Banner's Nemesis fight](docs/preview.png)
 
